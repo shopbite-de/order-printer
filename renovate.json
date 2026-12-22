@@ -4,5 +4,27 @@
         "config:recommended"
     ],
     "minimumReleaseAge": "3 days",
-    "internalChecksFilter": "strict"
+    "internalChecksFilter": "strict",
+    "composer": {
+        "rangeStrategy": "bump"
+    },
+    "packageRules": [
+        {
+            "description": "The PHP version is a platform requirement: raise it by hand, together with CI",
+            "matchManagers": ["composer"],
+            "matchDepNames": ["php"],
+            "rangeStrategy": "replace"
+        }
+    ],
+    "lockFileMaintenance": {
+        "enabled": true,
+        "minimumReleaseAge": null,
+        "prBodyNotes": [
+            "Renovate cannot check the release age here: this lock file may contain releases younger than three days. Check their dates in `composer.lock` before merging."
+        ]
+    },
+    "osvVulnerabilityAlerts": true,
+    "vulnerabilityAlerts": {
+        "rangeStrategy": "bump"
+    }
 }
