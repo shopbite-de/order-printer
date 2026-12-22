@@ -56,7 +56,7 @@ CI (`.github/workflows/ci.yml`) additionally runs `php -l` on every file, `php-c
 
 - Composer uses `rangeStrategy: bump`: Renovate itself raises the range in `composer.json` and commits it with `composer.lock`. Of what `composer update` changes, it commits the lock file only, so without `bump` the rewrite by `bump-after-update` is lost and the lock file no longer matches. `vulnerabilityAlerts` needs its own `rangeStrategy`, because its default (`update-lockfile`) overrides the one of the manager. `php` is excluded, otherwise Renovate would raise it to the newest PHP release.
 - Transitive packages move only with the weekly `lockFileMaintenance` (Monday before 4:00 UTC) or together with a direct dependency. It changes `composer.lock` only and fits `bump-after-update` only while `symfony/flex` is locked: then Renovate runs `composer install` first, which writes the new lock file, and the `composer update` after it has nothing left to bump. Remove `bump-after-update` if flex goes.
-- The release age of three days covers the updates Renovate picks itself. What Composer resolves (transitive packages, and everything in a maintenance PR) may be younger; `minimumReleaseAge: null` for maintenance only stops its status check from staying pending forever. Security fixes skip the age.
+- Maintenance PRs may contain releases younger than three days, because Composer resolves them, not Renovate. They open as drafts: mark one as ready only when every changed package in `composer.lock` is at least three days old. Security fixes skip the age.
 - `osvVulnerabilityAlerts` covers direct dependencies listed on osv.dev, which misses many Symfony advisories. `composer audit` in CI stays the complete check.
 
 ## Architecture
