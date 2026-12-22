@@ -18,9 +18,10 @@
     ],
     "lockFileMaintenance": {
         "enabled": true,
+        "draftPR": true,
         "minimumReleaseAge": null,
         "prBodyNotes": [
-            "Renovate cannot check the release age here: this lock file may contain releases younger than three days. Check their dates in `composer.lock` before merging."
+            "Renovate cannot check the release age here: this lock file may contain releases younger than three days. Mark this draft as ready only when every changed package in `composer.lock` is at least three days old."
         ]
     },
     "osvVulnerabilityAlerts": true,
