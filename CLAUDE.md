@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## What this is
 
-A Symfony 8 console/Messenger microservice (PHP 8.5, no HTTP entry point) that polls a Shopware 6 shop for orders in state `open`, prints each one as an ESC/POS receipt on a thermal printer (local device file or raw TCP, selected by `PRINTER_DSN`), saves a copy of the raw ESC/POS bytes to `data/receipts/`, and moves the order to `in_progress`. It is part of the ShopBite monorepo (see `../CLAUDE.md`); the receipt print type per line item comes from the `shopbite_receipt_print_type` line-item payload written by `../shopware-plugin`.
+A Symfony 8 console/Messenger microservice (PHP 8.5 or newer, the Docker image runs 8.6; no HTTP entry point) that polls a Shopware 6 shop for orders in state `open`, prints each one as an ESC/POS receipt on a thermal printer (local device file or raw TCP, selected by `PRINTER_DSN`), saves a copy of the raw ESC/POS bytes to `data/receipts/`, and moves the order to `in_progress`. It is part of the ShopBite monorepo (see `../CLAUDE.md`); the receipt print type per line item comes from the `shopbite_receipt_print_type` line-item payload written by `../shopware-plugin`.
 
 Namespace root is `Veliu\OrderPrinter\` → `src/`, tests under `Veliu\OrderPrinter\Tests\` → `tests/`.
 
@@ -48,7 +48,7 @@ docker build -t order-printer:local .                                        # m
 docker compose up -d                                                         # needs APP_SECRET, SHOPWARE_*, PRINTER_DSN in the env
 ```
 
-CI (`.github/workflows/ci.yml`) additionally runs `php -l` on every file, `php-cs-fixer --dry-run`, `composer audit`, and `doctrine:schema:validate`. PHPUnit is configured with `failOnDeprecation/Notice/Warning=true`, so deprecations from `src/` fail the build.
+CI (`.github/workflows/ci.yml`) additionally runs `php -l` on every file, `php-cs-fixer --dry-run`, `composer audit`, and `doctrine:schema:validate`. PHPUnit is configured with `failOnDeprecation/Notice/Warning=true`, so deprecations from `src/` fail the build. The validation job runs on the oldest PHP version `composer.json` allows; the `docker` job runs PHPUnit again on the PHP of the image (stage `vendor` of the `Dockerfile`) and `docker/check-extensions.php` in the built image.
 
 ## Dependency updates (Renovate)
 
@@ -90,7 +90,7 @@ OpenOrderProvider (#[AsSchedule], handled inside the scheduler_default worker)
 
 `PrintOpenOrdersCommand` is deliberately **not** routed to a transport: the scheduler worker runs the poll inline, a failed poll (Shopware down) is just logged and repeated 10 s later, never retried or sent to the failure transport. `PrintOrderCommand` carries `#[AsMessage(transport: 'async')]`. The `async` transport is Doctrine/SQLite (`data/queue_<env>.db`) in prod, `sync://` in dev, and `in-memory://` in test, so in dev `app:print-order` prints immediately without a worker.
 
-Production runs two supervisor programs, one consuming `scheduler_default` (polling), one consuming `async` (printing): in Docker via `docker/supervisord.conf` (logs to stdout, programs run as uid 1000 `app`, `docker/entrypoint.sh` runs `messenger:setup-transports` first), on a bare host via `dev-ops/supervisor/conf.d/message.consumer.conf`. The image (`Dockerfile`, `compose.yaml`, `docs/docker.md`) is built in CI as a smoke test; its `HEALTHCHECK` is `printer:check`. `composer install` runs on the runtime PHP inside the build, so a missing extension fails the build (that is how `bcmath` was found). Note: `doctrine:database:create --if-not-exists` does not work on SQLite, and DoctrineBundle 3 rejects `proxy_dir`, which had broken `APP_ENV=prod` until the Docker work.
+Production runs two supervisor programs, one consuming `scheduler_default` (polling), one consuming `async` (printing): in Docker via `docker/supervisord.conf` (logs to stdout, programs run as uid 1000 `app`, `docker/entrypoint.sh` runs `messenger:setup-transports` first), on a bare host via `dev-ops/supervisor/conf.d/message.consumer.conf`. The image (`Dockerfile`, `compose.yaml`, `docs/docker.md`) is built in CI as a smoke test; its `HEALTHCHECK` is `printer:check`. `composer install` runs on the runtime PHP inside the build, so a missing extension fails the build (that is how `bcmath` was found), unless a package in `vendor/` polyfills it: `php:8.6-cli-alpine` lost `mbstring` unnoticed that way, so CI runs `docker/check-extensions.php` in the image. Both programs run without additional groups, so a USB device must be writable for uid/gid 1000 or everyone; `group_add` has no effect. Note: `doctrine:database:create --if-not-exists` does not work on SQLite, and DoctrineBundle 3 rejects `proxy_dir`, which had broken `APP_ENV=prod` until the Docker work.
 
 ### Retries and de-duplication
 
@@ -126,7 +126,7 @@ Anything else throws `InvalidArgumentException`. DSN parsing lives in `PrinterDs
 
 A line, or a field of it, that the parser refuses keeps the whole order from being printed: the job fails, is retried and the kitchen never sees the order. So `OrderLineItem::arrayShape()` requires only what every Shopware line has (id, quantity, total price); type, label and payload may be anything. Do not narrow it. Without a product number the label is printed, without a label the product number. `tests/Integration/UnusualOrderReceiptTest` holds these cases, from the API answer to the receipt text.
 
-`OrderLineItem::isDiscount()` (type `promotion`, or a negative amount, e.g. `credit`) puts a line into its own block below the dishes. Shopware stores a discount on the shipping costs as a promotion line of 0.00 plus a second `order_delivery` with negative costs, so `FindDeliveriesResponse::first()` adds up the costs of all deliveries of the order.
+`OrderLineItem::isDiscount()` (type `promotion`, or a negative amount, e.g. `credit`) puts a line into its own block below the dishes, its name without the reverse colours for `+`/`-` words. Shopware stores a discount on the shipping costs as a promotion line of 0.00 plus a second `order_delivery` with negative costs, so `FindDeliveriesResponse::first()` adds up the costs of all deliveries of the order.
 
 ### Line-item print type
 

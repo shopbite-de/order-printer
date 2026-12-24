@@ -14,12 +14,15 @@ Multi-stage `Dockerfile`:
 
 | Stage     | Base                 | Purpose                                                                                   |
 | --------- | -------------------- | ----------------------------------------------------------------------------------------- |
-| `base`    | `php:8.5-cli-alpine` | adds `bcmath`, `intl`, `pcntl`; production `php.ini`; `APP_ENV=prod`                       |
+| `base`    | `php:8.6-cli-alpine` | adds `bcmath`, `intl`, `mbstring`, `pcntl`; production `php.ini`; `APP_ENV=prod`           |
 | `vendor`  | `base`               | `composer install --no-dev` on the real runtime PHP, so platform requirements are verified |
 | `runtime` | `base`               | app code, authoritative classmap, warmed cache, supervisor, `su-exec`, health check        |
 
-The image is about 73 MB compressed (what a registry stores and transfers) and 334 MB
-uncompressed on disk. The `php:8.5-cli-alpine` base alone is 195 MB uncompressed, and supervisor
+Composer accepts a polyfill in `vendor/` for a missing extension, so CI checks the built image for
+the real ones: `docker run --rm -i --entrypoint php shopbite/order-printer < docker/check-extensions.php`.
+
+The image is about 81 MB compressed (what a registry stores and transfers) and 370 MB
+uncompressed on disk. The `php:8.6-cli-alpine` base alone is 216 MB uncompressed, and supervisor
 adds about 50 MB for its Python runtime, so an uncompressed image below 200 MB is not possible
 with this base.
 
@@ -36,14 +39,14 @@ docker run -d --name order-printer \
   shopbite/order-printer
 ```
 
-or with the reference `compose.yaml`:
+or with the reference `compose.yaml` and the variables below in a file, here `.env.local` (ignored by Git
+and by the image build). Every `docker compose` command reads them, so pass the file each time:
 
 ```bash
-APP_SECRET=... SHOPWARE_HOST=... SHOPWARE_CLIENT_ID=... SHOPWARE_CLIENT_SECRET=... PRINTER_DSN=dummy:// \
-  docker compose up -d
-docker compose logs -f
-docker compose exec order-printer supervisorctl status
-docker compose exec order-printer su-exec app php bin/console printer:test
+docker compose --env-file .env.local up -d
+docker compose --env-file .env.local logs -f
+docker compose --env-file .env.local exec order-printer supervisorctl status
+docker compose --env-file .env.local exec order-printer su-exec app php bin/console printer:test
 ```
 
 ### Environment variables
@@ -79,16 +82,27 @@ The entrypoint `chown`s the volume to the unprivileged `app` user (uid 1000) on 
 
 ### USB printer on the Docker host
 
-Map the device and give the container the host's `lp` group so `app` may write to it:
+Both workers run as `app` (uid and gid 1000) without additional groups, so `group_add` has no
+effect. The device must be writable on the host for uid 1000, for gid 1000 or for everyone, e.g. with a
+udev rule in `/etc/udev/rules.d/99-receipt-printer.rules`:
+
+```
+SUBSYSTEM=="usbmisc", KERNEL=="lp[0-9]*", MODE="0666"
+```
+
+Reconnect the printer, check with `ls -l /dev/usb/lp0`, then map the device:
 
 ```yaml
     environment:
       PRINTER_DSN: file:///dev/usb/lp0
     devices:
       - /dev/usb/lp0:/dev/usb/lp0
-    group_add:
-      - "7"    # getent group lp | cut -d: -f3
 ```
+
+The container keeps the permissions the device had when it started; after a change on the host
+recreate it (`up -d --force-recreate`). `printer:check` tells whether the device is writable. If the permissions
+cannot be changed, use the [Pi gateway](pi-gateway.md) or an installation without Docker (see the
+[README](../README.md)).
 
 ## What happens at start
 
@@ -135,6 +149,6 @@ same image; CI currently builds the image as a smoke test only.
 
 ## Updating
 
-Redeploy in Dokploy (or `docker compose up -d --build`). The volume keeps the queue, so print
+Redeploy in Dokploy (or `docker compose --env-file .env.local up -d --build`). The volume keeps the queue, so print
 jobs that were retrying continue after the restart; the deduplication locks expire after two
 hours at the latest.

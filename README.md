@@ -22,28 +22,30 @@ Vouchers and other discounts stand in a block of their own below the dishes, wit
 ### With Docker (recommended for servers and Dokploy)
 
 ```bash
-APP_SECRET=$(openssl rand -hex 16) \
-SHOPWARE_HOST=https://shopware.example.com \
-SHOPWARE_CLIENT_ID=... SHOPWARE_CLIENT_SECRET=... \
-PRINTER_DSN=tcp://192.168.1.50:9100 \
-docker compose up -d
+cat > .env.local <<EOF
+APP_SECRET=$(openssl rand -hex 16)
+SHOPWARE_HOST=https://shopware.example.com
+SHOPWARE_CLIENT_ID=...
+SHOPWARE_CLIENT_SECRET=...
+PRINTER_DSN=tcp://192.168.1.50:9100
+EOF
 
-docker compose logs -f
-docker compose exec order-printer su-exec app php bin/console printer:test
+docker compose --env-file .env.local up -d
+docker compose --env-file .env.local logs -f
+docker compose --env-file .env.local exec order-printer su-exec app php bin/console printer:test
 ```
 
 The image runs both workers under supervisor, checks the printer connection as its health check and keeps the queue and receipt copies on the `/app/data` volume. Build, environment variables and USB devices are described in [docs/docker.md](docs/docker.md), the per-restaurant setup on Dokploy in [docs/dokploy-deployment.md](docs/dokploy-deployment.md). The private network between the Dokploy host and the printer Pis is described in [docs/tailscale.md](docs/tailscale.md), and the Pi that exposes the USB printer on that network in [docs/pi-gateway.md](docs/pi-gateway.md).
 
 ### On a host (Raspberry Pi, bare server)
 
-Requirements: PHP 8.5 with `intl`, `mbstring`, `bcmath`, `pdo_sqlite` and `sqlite3`; Composer.
+Requirements: PHP 8.5 or newer with `intl`, `mbstring`, `bcmath`, `pdo_sqlite` and `sqlite3`; Composer.
 
 ```bash
 git clone https://github.com/shopbite-de/order-printer.git
 cd order-printer
 composer install
 cp .env .env.local            # then fill in the variables below
-bin/console doctrine:database:create
 bin/console printer:test       # prints a test receipt
 ```
 
@@ -75,7 +77,7 @@ All configuration is done through environment variables (`.env.local` on a host,
 
 | `PRINTER_DSN`              | Use for                                                                                                      |
 | -------------------------- | ------------------------------------------------------------------------------------------------------------ |
-| `file:///dev/usb/lp0`      | USB or serial printer on this machine. The user running the service needs write access (`usermod -aG lp …`). Any writable path works, e.g. `file:///dev/null` in development |
+| `file:///dev/usb/lp0`      | USB or serial printer on this machine. The user running the service needs write access (`usermod -aG lp …`; in Docker see [docs/docker.md](docs/docker.md#usb-printer-on-the-docker-host)). Any writable path works, e.g. `file:///dev/null` in development |
 | `tcp://192.168.1.50:9100`  | Network printer, or a Raspberry Pi acting as printer gateway, speaking raw ESC/POS. The port defaults to 9100; connecting times out after 5 seconds |
 | `dummy://`                 | No printer, dry run. Receipts are only archived in `DATA_DIR` and orders stay *open* in Shopware, so a `dummy://` instance can run against a live shop without swallowing orders |
 
@@ -116,6 +118,6 @@ make qa               # all of the above
 
 - Receipt layout is covered by byte-for-byte snapshots in `tests/Snapshots/<orderNumber>/`. On a mismatch the actual output lands next to the snapshot as `actual.txt`; accept it with `UPDATE_SNAPSHOTS=1 vendor/bin/phpunit --filter testSnapshots`.
 - `tests/Integration/PrintRetryFlowTest` drives a real Messenger worker against a closed TCP port that is opened later, on a mock clock, to prove the retry and deduplication behaviour end to end.
-- CI (`.github/workflows/ci.yml`) runs syntax check, Psalm, PHPUnit, php-cs-fixer, `composer audit`, the Doctrine schema validation and a `docker build` smoke test.
+- CI (`.github/workflows/ci.yml`) runs syntax check, Psalm, PHPUnit, php-cs-fixer, `composer audit`, the Doctrine schema validation and a `docker build` smoke test, and in the built image a check of the PHP extensions and PHPUnit on its PHP version.
 
 Architecture notes for contributors are in [CLAUDE.md](CLAUDE.md); user documentation lives on [shopbite.de](https://shopbite.de) (receipt printer section).
