@@ -162,7 +162,8 @@ final readonly class PrintProcessor implements PrintOrderProcessorInterface
             $position = ReceiptText::line(($this->receiptPositionGenerator)($item), self::MAX_POSITION);
             $leftColumn = sprintf('%dx %s', $item->quantity, $position);
             $rightColumn = sprintf('%s €', $item->price);
-            $this->addTwoColumnsRow($printer, $leftColumn, $rightColumn);
+            // +/- mark the ingredients of a dish; in the name of a discount ("-10% Rabatt") they are text
+            $this->addTwoColumnsRow($printer, $leftColumn, $rightColumn, highlight: !$item->isDiscount);
         }
 
         $printer->text($this->getDivider());
@@ -178,21 +179,21 @@ final readonly class PrintProcessor implements PrintOrderProcessorInterface
         return $printer;
     }
 
-    private function addTwoColumnsRow(Printer $printer, string $leftColumn, string $rightColumn, int $width = 42): void
+    private function addTwoColumnsRow(Printer $printer, string $leftColumn, string $rightColumn, int $width = 42, bool $highlight = true): void
     {
         $valueWidth = mb_strlen($rightColumn);
         $maxLabelWidth = $width - $valueWidth - 1; // 1 is minimum spacing
 
         if (mb_strlen($leftColumn) <= $maxLabelWidth) {
-            $this->printSingleLineRow($printer, $leftColumn, $rightColumn, $width);
+            $this->printSingleLineRow($printer, $leftColumn, $rightColumn, $width, $highlight);
 
             return;
         }
 
-        $this->printMultiLineRow($printer, $leftColumn, $rightColumn, $maxLabelWidth, $width);
+        $this->printMultiLineRow($printer, $leftColumn, $rightColumn, $maxLabelWidth, $width, $highlight);
     }
 
-    private function printSingleLineRow(Printer $printer, string $leftColumn, string $rightColumn, int $width): void
+    private function printSingleLineRow(Printer $printer, string $leftColumn, string $rightColumn, int $width, bool $highlight): void
     {
         $words = explode(' ', $leftColumn);
         $processedLength = 0;
@@ -203,7 +204,7 @@ final readonly class PrintProcessor implements PrintOrderProcessorInterface
                 ++$processedLength;
             }
 
-            if (str_starts_with($word, '+') || str_starts_with($word, '-')) {
+            if ($highlight && (str_starts_with($word, '+') || str_starts_with($word, '-'))) {
                 $printer->setReverseColors(true);
                 $printer->text($word);
                 $printer->setReverseColors(false);
@@ -218,7 +219,7 @@ final readonly class PrintProcessor implements PrintOrderProcessorInterface
         $printer->text($rightColumn."\n");
     }
 
-    private function printMultiLineRow(Printer $printer, string $leftColumn, string $rightColumn, int $maxLabelWidth, int $width): void
+    private function printMultiLineRow(Printer $printer, string $leftColumn, string $rightColumn, int $maxLabelWidth, int $width, bool $highlight): void
     {
         $words = explode(' ', $leftColumn);
         $currentLine = '';
@@ -235,12 +236,12 @@ final readonly class PrintProcessor implements PrintOrderProcessorInterface
             if ($currentLine) {
                 if ($isFirstLine) {
                     // First line includes the right column
-                    $this->printSingleLineRow($printer, $currentLine, $rightColumn, $width);
+                    $this->printSingleLineRow($printer, $currentLine, $rightColumn, $width, $highlight);
                     $isFirstLine = false;
                 } else {
                     // Continuation lines are indented and don't include the right column
                     $printer->text('    '); // 4 spaces indent
-                    $this->printSingleLineRow($printer, $currentLine, '', $width);
+                    $this->printSingleLineRow($printer, $currentLine, '', $width, $highlight);
                 }
                 $currentLine = $word;
             }
@@ -248,10 +249,10 @@ final readonly class PrintProcessor implements PrintOrderProcessorInterface
 
         if ($currentLine) {
             if ($isFirstLine) {
-                $this->printSingleLineRow($printer, $currentLine, $rightColumn, $width);
+                $this->printSingleLineRow($printer, $currentLine, $rightColumn, $width, $highlight);
             } else {
                 $printer->text('    '); // 4 spaces indent
-                $this->printSingleLineRow($printer, $currentLine, '', $width);
+                $this->printSingleLineRow($printer, $currentLine, '', $width, $highlight);
             }
         }
     }

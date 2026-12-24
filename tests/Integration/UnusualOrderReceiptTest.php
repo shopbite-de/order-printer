@@ -192,6 +192,26 @@ final class UnusualOrderReceiptTest extends TestCase
         self::assertSame(1, substr_count($receipt, "\x1DV"), 'only the cut at the end');
     }
 
+    /** Reverse colours mark the removed and added ingredients of a dish, not words in the name of a discount. */
+    #[DataProvider('discountNames')]
+    public function testDiscountNameIsNotHighlighted(string $name, string $firstLine): void
+    {
+        $dish = ['label' => 'Pizza Salami +Käse -Zwiebeln'] + $this->dish();
+        $receipt = $this->receipt($this->body([$dish, $this->promotion($name, -1.2, 'ZEHN')], 13.3));
+
+        self::assertContains($firstLine, self::lines($receipt));
+        self::assertSame(2, substr_count($receipt, "\x1DB\x01"), 'only the two ingredients of the dish');
+        self::assertStringContainsString("\x1DB\x01-Zwiebeln\x1DB\x00", $receipt);
+    }
+
+    /** @return iterable<string, array{string, string}> */
+    public static function discountNames(): iterable
+    {
+        yield 'minus' => ['-10% Rabatt', '1x -10% Rabatt                     -1,20 €'];
+        yield 'plus' => ['+1 Getränk gratis', '1x +1 Getränk gratis               -1,20 €'];
+        yield 'wrapped' => ['-10% Rabatt auf alle Pizzen und -5% auf alle Getränke', '1x -10% Rabatt auf alle Pizzen und -1,20 €'];
+    }
+
     /** Shopware's customerComment allows the empty string. */
     public function testEmptyCustomerComment(): void
     {
