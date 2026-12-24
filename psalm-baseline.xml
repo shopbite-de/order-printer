@@ -3,7 +3,6 @@
   <file src="src/Infra/Shopware/ResponseObject/OrderLineItem.php">
     <PossiblyUnusedProperty>
       <code><![CDATA[$id]]></code>
-      <code><![CDATA[$type]]></code>
     </PossiblyUnusedProperty>
   </file>
 </files>

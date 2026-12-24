@@ -7,8 +7,8 @@ namespace Veliu\OrderPrinter\Infra\Shopware\ResponseObject;
 use Psl\Type\TypeInterface;
 
 use function Psl\Type\float;
+use function Psl\Type\int;
 use function Psl\Type\shape;
-use function Psl\Type\uint;
 use function Psl\Type\union;
 
 final readonly class CalculatedPrice
@@ -28,7 +28,7 @@ final readonly class CalculatedPrice
     public static function arrayShape(): TypeInterface
     {
         return shape([
-            'totalPrice' => union(float(), uint()),
+            'totalPrice' => union(float(), int()),
         ], allowUnknownFields: true);
     }
 }

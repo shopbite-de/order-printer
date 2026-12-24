@@ -52,7 +52,7 @@ final readonly class PrintProcessor implements PrintOrderProcessorInterface
     public function __invoke(Order $order, bool $markInProgress): void
     {
         $this->createReceiptDirectoryIfNotExists();
-        $file = $this->fileDirectory.sprintf('%s_%s.txt', $order->number, $order->createdAt->format('Y-m-d_H-i-s'));
+        $file = $this->fileDirectory.sprintf('%s_%s.txt', str_replace('/', '-', $order->number), $order->createdAt->format('Y-m-d_H-i-s'));
 
         $connector = new MultiplePrintConnector(
             $this->connectorFactory->create($this->printerDsn),
@@ -68,7 +68,9 @@ final readonly class PrintProcessor implements PrintOrderProcessorInterface
             if (!$order->isPickup) {
                 $printer = $this->setAddress($printer, $order->address);
             }
-            $printer = $this->setOrderItems($printer, $order->items);
+            // discounts stand below the dishes, in a block of their own
+            $printer = $this->setOrderItems($printer, array_filter($order->items, static fn (OrderItem $item) => !$item->isDiscount));
+            $printer = $this->setOrderItems($printer, array_filter($order->items, static fn (OrderItem $item) => $item->isDiscount));
             $printer = $this->setTotals($printer, $order);
 
             $printer->feed(2);
@@ -149,11 +151,13 @@ final readonly class PrintProcessor implements PrintOrderProcessorInterface
 
     /**
      * @param OrderItem[] $items
-     *
-     * @psalm-param non-empty-list<OrderItem> $items
      */
     private function setOrderItems(Printer $printer, array $items): Printer
     {
+        if ([] === $items) {
+            return $printer;
+        }
+
         foreach ($items as $item) {
             $position = ReceiptText::line(($this->receiptPositionGenerator)($item), self::MAX_POSITION);
             $leftColumn = sprintf('%dx %s', $item->quantity, $position);

@@ -15,6 +15,8 @@ Shopware 6 ──(Admin API, every 10 s)──► scheduler worker ──► SQL
 
 Line items are printed by name, or by product number when the ShopBite Shopware plugin marks them with the `number` receipt print type (for example `26 +Knoblauch` instead of `Pizza Mix +Knoblauch`).
 
+Vouchers and other discounts stand in a block of their own below the dishes, with their name and negative amount. A discount on the shipping costs shows there with 0,00 €, and `Lieferkosten` is what is left of them. A line of any other type (custom lines, types of other plugins) is printed with its label, quantity and amount.
+
 ## Quick start
 
 ### With Docker (recommended for servers and Dokploy)

@@ -7,6 +7,7 @@ namespace Veliu\OrderPrinter\Infra\Shopware\Api\OrderDelivery;
 use Psl\Type\TypeInterface;
 use Veliu\OrderPrinter\Domain\Api\ApiResponseInterface;
 use Veliu\OrderPrinter\Domain\Api\ResponseInterface;
+use Veliu\OrderPrinter\Infra\Shopware\ResponseObject\CalculatedPrice;
 use Veliu\OrderPrinter\Infra\Shopware\ResponseObject\OrderDelivery;
 
 use function Psl\Type\shape;
@@ -51,8 +52,30 @@ final readonly class FindDeliveriesResponse implements ResponseInterface
         ], allowUnknownFields: true);
     }
 
+    /**
+     * The delivery of the order. Shopware stores a discount on the shipping costs as a further delivery
+     * with negative costs, so the costs of all deliveries of the order are added up.
+     */
     public function first(): ?OrderDelivery
     {
-        return $this->deliveries[0] ?? null;
+        $delivery = array_find($this->deliveries, static fn (OrderDelivery $delivery) => $delivery->shippingCosts->totalPrice >= 0)
+            ?? $this->deliveries[0] ?? null;
+        if (null === $delivery) {
+            return null;
+        }
+
+        $shippingCosts = 0.0;
+        foreach ($this->deliveries as $other) {
+            if ($other->order->id === $delivery->order->id) {
+                $shippingCosts += $other->shippingCosts->totalPrice;
+            }
+        }
+
+        return new OrderDelivery(
+            new CalculatedPrice($shippingCosts),
+            $delivery->shippingOrderAddress,
+            $delivery->order,
+            $delivery->shippingMethod,
+        );
     }
 }
