@@ -1,16 +1,19 @@
 # syntax=docker/dockerfile:1
 
 # ---------------------------------------------------------------------------
-# Base: PHP 8.5 CLI on Alpine with the extensions the app needs.
-# Built in: ctype, iconv, mbstring, pdo_sqlite, sqlite3, zlib, posix, opcache.
-# Added:    bcmath (php-standard-library), intl (mike42/escpos-php), pcntl (graceful SIGTERM for messenger:consume).
+# Base: PHP 8.6 CLI on Alpine with the extensions the app needs.
+# Built in: ctype, iconv, pdo_sqlite, sqlite3, zlib, posix, opcache.
+# Added:    bcmath (php-standard-library), intl (mike42/escpos-php), mbstring (built in up to PHP 8.5),
+#           pcntl (graceful SIGTERM for messenger:consume).
+# CI checks the built image with docker/check-extensions.php: a polyfill in vendor/ satisfies
+# composer install, so a missing extension does not always fail the build.
 # ---------------------------------------------------------------------------
 FROM php:8.6-cli-alpine AS base
 
 RUN set -eux; \
-    apk add --no-cache icu-libs; \
-    apk add --no-cache --virtual .build-deps $PHPIZE_DEPS icu-dev; \
-    docker-php-ext-install -j"$(nproc)" bcmath intl pcntl; \
+    apk add --no-cache icu-libs oniguruma; \
+    apk add --no-cache --virtual .build-deps $PHPIZE_DEPS icu-dev oniguruma-dev; \
+    docker-php-ext-install -j"$(nproc)" bcmath intl mbstring pcntl; \
     apk del .build-deps; \
     cp "$PHP_INI_DIR/php.ini-production" "$PHP_INI_DIR/php.ini"
 
@@ -20,7 +23,8 @@ ENV APP_ENV=prod \
 WORKDIR /app
 
 # ---------------------------------------------------------------------------
-# Vendor: composer install on the real runtime PHP, so platform requirements are checked.
+# Vendor: composer install on the real runtime PHP, so platform requirements are checked
+# (except extensions that a package in vendor/ polyfills).
 # ---------------------------------------------------------------------------
 FROM base AS vendor
 
