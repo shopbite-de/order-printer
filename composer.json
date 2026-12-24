@@ -86,6 +86,6 @@
         "phpunit/phpunit": "^13.5.4",
         "symfony/browser-kit": "^8.1.15",
         "symfony/css-selector": "^8.1.14",
-        "vimeo/psalm": "^7.10"
+        "vimeo/psalm": "^7.46.0"
     }
 }
