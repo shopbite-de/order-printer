@@ -22,12 +22,11 @@ services:
     volumes:
       # SQLite queue + lock tables and a copy of every printed receipt
       - order-printer-data:/app/data
-    # USB printer attached to this host (PRINTER_DSN=file:///dev/usb/lp0): map the device and
-    # add the host's "lp" group id so the unprivileged "app" user may write to it.
+    # USB printer attached to this host (PRINTER_DSN=file:///dev/usb/lp0): map the device. On the
+    # host it must be writable for uid or gid 1000 (the "app" user of the image) or for everyone;
+    # group_add has no effect. See "USB printer on the Docker host" in docs/docker.md.
     # devices:
     #   - /dev/usb/lp0:/dev/usb/lp0
-    # group_add:
-    #   - "7"
 
 volumes:
   order-printer-data:
