@@ -119,7 +119,8 @@ final readonly class OrderRepository implements OrderRepositoryInterface
             $item->label,
             number_format($item->totalPrice, 2, ',', ''),
             $item->quantity,
-            $item->printType ?? ReceiptPositionPrintTypeEnum::LABEL
+            $item->printType ?? ReceiptPositionPrintTypeEnum::LABEL,
+            $item->isDiscount(),
         );
     }
 }

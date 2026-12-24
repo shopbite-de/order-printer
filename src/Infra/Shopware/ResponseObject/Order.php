@@ -10,13 +10,14 @@ use Veliu\OrderPrinter\Domain\Receipt\ReceiptText;
 use function Psl\Type\array_key;
 use function Psl\Type\dict;
 use function Psl\Type\float;
+use function Psl\Type\int;
 use function Psl\Type\mixed;
 use function Psl\Type\non_empty_string;
 use function Psl\Type\non_empty_vec;
 use function Psl\Type\nullable;
 use function Psl\Type\optional;
 use function Psl\Type\shape;
-use function Psl\Type\uint;
+use function Psl\Type\string;
 use function Psl\Type\union;
 
 /** Order number and customer comment are cleaned of printer control characters (ReceiptText). */
@@ -61,8 +62,8 @@ final readonly class Order
         return shape([
             'id' => non_empty_string(),
             'orderNumber' => non_empty_string(),
-            'customerComment' => optional(nullable(non_empty_string())),
-            'amountTotal' => union(float(), uint()),
+            'customerComment' => optional(nullable(string())),
+            'amountTotal' => union(float(), int()),
             'lineItems' => non_empty_vec(dict(array_key(), mixed())),
             'stateMachineState' => dict(array_key(), mixed()),
         ], allowUnknownFields: true);

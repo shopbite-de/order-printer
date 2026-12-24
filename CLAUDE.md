@@ -122,6 +122,12 @@ Anything else throws `InvalidArgumentException`. DSN parsing lives in `PrinterDs
 
 `PrintProcessor` calls `OrderRepository::markInProgress()` only when `markInProgress` is true **and** `Order::$isNew` (Shopware state `open`) **and** the DSN is not `dummy://`, so reprinting an in-progress order never touches state, and a `dummy://` instance is a dry run: receipts are archived, orders stay `open` and are re-queued by every poll (safe against a live shop, see `docs/dokploy-deployment.md`).
 
+### Line items and discounts
+
+A line, or a field of it, that the parser refuses keeps the whole order from being printed: the job fails, is retried and the kitchen never sees the order. So `OrderLineItem::arrayShape()` requires only what every Shopware line has (id, quantity, total price); type, label and payload may be anything. Do not narrow it. Without a product number the label is printed, without a label the product number. `tests/Integration/UnusualOrderReceiptTest` holds these cases, from the API answer to the receipt text.
+
+`OrderLineItem::isDiscount()` (type `promotion`, or a negative amount, e.g. `credit`) puts a line into its own block below the dishes. Shopware stores a discount on the shipping costs as a promotion line of 0.00 plus a second `order_delivery` with negative costs, so `FindDeliveriesResponse::first()` adds up the costs of all deliveries of the order.
+
 ### Line-item print type
 
 `OrderItem::$receiptPositionPrintType` (`ReceiptPositionPrintTypeEnum`) is read from the line-item payload key `shopbite_receipt_print_type`, defaulting to `LABEL`. `ReceiptPositionGenerator` turns `NUMBER` items into `<productNumber> <extras>` by regex-replacing the base product name up to the first ` +`, ` -`, or ` (`. Only top-level line items (`parentId === null`, i.e. the plugin's container items) are printed; children are dropped in `OrderRepository::transform()`.

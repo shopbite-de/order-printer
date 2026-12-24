@@ -13,7 +13,8 @@ use function Psl\Type\shape;
 final readonly class StateMachineState
 {
     public function __construct(
-        public OrderStateEnum $technicalName,
+        /** null: a state Shopware does not ship, added in the shop or by a plugin */
+        public ?OrderStateEnum $technicalName,
     ) {
     }
 

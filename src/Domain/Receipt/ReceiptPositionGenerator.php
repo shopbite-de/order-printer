@@ -16,6 +16,10 @@ final readonly class ReceiptPositionGenerator
 
     private static function getNumberOrLabel(OrderItem $item): string
     {
+        if (null === $item->productNumber) {
+            return $item->label;
+        }
+
         return match ($item->receiptPositionPrintType) {
             ReceiptPositionPrintTypeEnum::NUMBER => self::replaceBaseNameWithNumber($item->label, $item->productNumber),
             ReceiptPositionPrintTypeEnum::LABEL => $item->label,

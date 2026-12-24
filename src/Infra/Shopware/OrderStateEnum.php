@@ -11,13 +11,14 @@ enum OrderStateEnum: string
     case REOPEN = 'reopen';
 
     /** @psalm-param non-empty-string $technicalName */
-    public static function fromTechnicalName(string $technicalName): self
+    public static function fromTechnicalName(string $technicalName): ?self
     {
         return match ($technicalName) {
             'open' => self::OPEN,
             'in_progress' => self::PROCESS,
             'completed' => self::COMPLETE,
             'cancelled' => self::CANCEL,
+            default => null,
         };
     }
 }
