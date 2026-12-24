@@ -17,19 +17,19 @@
         "mike42/escpos-php": "^5.0",
         "nyholm/psr7": ">=1.8.3",
         "php-standard-library/php-standard-library": "^6.4.2",
-        "symfony/console": "^8.1.15",
-        "symfony/doctrine-messenger": "^8.1.15",
-        "symfony/dotenv": "^8.1.15",
-        "symfony/filesystem": "^8.1.15",
+        "symfony/console": "^8.2.2",
+        "symfony/doctrine-messenger": "^8.2.2",
+        "symfony/dotenv": "^8.2.2",
+        "symfony/filesystem": "^8.2.2",
         "symfony/flex": "^2.12.0",
-        "symfony/framework-bundle": "^8.1.15",
-        "symfony/http-client": "^8.1.15",
-        "symfony/lock": "^8.1.14",
-        "symfony/messenger": "^8.1.15",
-        "symfony/process": "^8.1.15",
-        "symfony/runtime": "^8.1.14",
-        "symfony/scheduler": "^8.1.15",
-        "symfony/yaml": "^8.1.15",
+        "symfony/framework-bundle": "^8.2.2",
+        "symfony/http-client": "^8.2.2",
+        "symfony/lock": "^8.2.1",
+        "symfony/messenger": "^8.2.2",
+        "symfony/process": "^8.2.2",
+        "symfony/runtime": "^8.2.1",
+        "symfony/scheduler": "^8.2.2",
+        "symfony/yaml": "^8.2.2",
         "vin-sw/shopware-sdk": "^2.5"
     },
     "config": {
@@ -84,8 +84,8 @@
     "require-dev": {
         "friendsofphp/php-cs-fixer": "^3.95.33",
         "phpunit/phpunit": "^13.5.4",
-        "symfony/browser-kit": "^8.1.15",
-        "symfony/css-selector": "^8.1.14",
+        "symfony/browser-kit": "^8.2.2",
+        "symfony/css-selector": "^8.2.1",
         "vimeo/psalm": "^7.46.0"
     }
 }
