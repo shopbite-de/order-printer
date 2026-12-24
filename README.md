@@ -118,6 +118,6 @@ make qa               # all of the above
 
 - Receipt layout is covered by byte-for-byte snapshots in `tests/Snapshots/<orderNumber>/`. On a mismatch the actual output lands next to the snapshot as `actual.txt`; accept it with `UPDATE_SNAPSHOTS=1 vendor/bin/phpunit --filter testSnapshots`.
 - `tests/Integration/PrintRetryFlowTest` drives a real Messenger worker against a closed TCP port that is opened later, on a mock clock, to prove the retry and deduplication behaviour end to end.
-- CI (`.github/workflows/ci.yml`) runs syntax check, Psalm, PHPUnit, php-cs-fixer, `composer audit`, the Doctrine schema validation and a `docker build` smoke test, and in the built image a check of the PHP extensions and PHPUnit on its PHP version.
+- CI (`.github/workflows/ci.yml`) runs syntax check, Psalm, PHPUnit, php-cs-fixer, `composer audit`, the Doctrine schema validation and a `docker build` with a smoke test and a check of the PHP extensions in the built image. PHPUnit runs a second time in the `vendor` stage of the `Dockerfile`, on the PHP version of the image.
 
 Architecture notes for contributors are in [CLAUDE.md](CLAUDE.md); user documentation lives on [shopbite.de](https://shopbite.de) (receipt printer section).

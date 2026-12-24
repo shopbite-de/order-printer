@@ -83,12 +83,21 @@ The entrypoint `chown`s the volume to the unprivileged `app` user (uid 1000) on 
 ### USB printer on the Docker host
 
 Both workers run as `app` (uid and gid 1000) without additional groups, so `group_add` has no
-effect. The device must be writable on the host for uid 1000, for gid 1000 or for everyone, e.g. with a
-udev rule in `/etc/udev/rules.d/99-receipt-printer.rules`:
+effect. The device must be writable on the host for uid or gid 1000. Find the name of the host group with
+gid 1000 (`getent group 1000`; if there is none, create it: `sudo groupadd -g 1000 printer`) and put it
+into a udev rule in `/etc/udev/rules.d/99-receipt-printer.rules`, here for `printer`:
 
 ```
-SUBSYSTEM=="usbmisc", KERNEL=="lp[0-9]*", MODE="0666"
+SUBSYSTEM=="usbmisc", KERNEL=="lp[0-9]*", GROUP="printer", MODE="0660"
 ```
+
+`OWNER="<name of the user with uid 1000>"` instead of `GROUP` works as well. User and group must exist
+on the host, also when given as a number: otherwise newer systemd versions ignore the setting. Check the
+file with `udevadm verify <file>`; newer versions warn that ownership by a non-system account is
+deprecated, but still apply it.
+
+If neither is possible, use `MODE="0666"` without `GROUP`. Every local user and process can then send data
+to the printer.
 
 Reconnect the printer, check with `ls -l /dev/usb/lp0`, then map the device:
 
@@ -145,7 +154,8 @@ are in [dokploy-deployment.md](dokploy-deployment.md). In short:
    `su-exec app php bin/console printer:test`.
 
 Pushing to GHCR from GitHub Actions is only worth it once several instances should pull the
-same image; CI currently builds the image as a smoke test only.
+same image; CI currently only builds the image and tests it (PHP extensions,
+PHPUnit on its PHP version, a smoke test), it does not push it.
 
 ## Updating
 
