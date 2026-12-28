@@ -11,15 +11,15 @@ namespace Veliu\OrderPrinter\Domain\Order;
 final readonly class OpenOrder
 {
     /**
-     * @param mixed $printAt        custom field shopbite_print_at as Shopware returns it
-     * @param bool  $printRequested "Jetzt drucken" from the backoffice, not printed since
+     * @param mixed                   $printAt          custom field shopbite_print_at as Shopware returns it
+     * @param \DateTimeImmutable|null $printRequestedAt "Jetzt drucken" from the backoffice, not printed since
      *
      * @psalm-param non-empty-string $number
      */
     public function __construct(
         public string $number,
         public mixed $printAt = null,
-        public bool $printRequested = false,
+        public ?\DateTimeImmutable $printRequestedAt = null,
     ) {
     }
 
@@ -27,7 +27,13 @@ final readonly class OpenOrder
     {
         $printAt = Moment::parse($this->printAt);
 
-        return $this->printRequested || null === $printAt || $printAt <= $now;
+        return null === $printAt || $printAt <= $now || $this->isRequested($now);
+    }
+
+    private function isRequested(\DateTimeImmutable $now): bool
+    {
+        return null !== $this->printRequestedAt
+            && $this->printRequestedAt >= $now->sub(new \DateInterval(ReprintRequest::WINDOW));
     }
 
     public function hasUnreadablePrintAt(): bool

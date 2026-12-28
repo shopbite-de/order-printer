@@ -80,6 +80,7 @@ final class InMemoryOrderRepository implements OrderRepositoryInterface
             $this->order->createdAt,
             $this->order->isPickup,
             $this->order->wishedAt,
+            $this->order->printRequestedAt,
         );
     }
 }

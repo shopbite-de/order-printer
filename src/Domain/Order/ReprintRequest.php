@@ -11,6 +11,9 @@ namespace Veliu\OrderPrinter\Domain\Order;
  */
 final readonly class ReprintRequest
 {
+    /** Requests older than this are ignored: a forgotten one never prints days later. */
+    public const string WINDOW = 'PT24H';
+
     /**
      * @param bool $isOpen the order is still in state "open"
      *

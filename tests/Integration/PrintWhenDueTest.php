@@ -28,6 +28,7 @@ final class PrintWhenDueTest extends KernelTestCase
 {
     private const string RECEIPT_DIR = __DIR__.'/../../var/tests/receipts/';
     private const string FIELD = 'shopbite_print_at';
+    private const string REQUEST = 'shopbite_print_requested_at';
 
     private FakeShopware $shopware;
     private MockClock $clock;
@@ -337,7 +338,7 @@ final class PrintWhenDueTest extends KernelTestCase
         $this->shopware->add('10001', [self::FIELD => '2027-01-02T14:00:00+01:00']);
         $this->tick();
         self::assertSame([], $this->printed());
-        $this->shopware->setField('10001', 'shopbite_print_requested_at', '2027-01-02T12:00:00.000Z');
+        $this->shopware->setField('10001', self::REQUEST, '2027-01-02T12:00:00.000Z');
         $this->tick(2);
         self::assertSame(['10001'], $this->printed());
         self::assertSame('in_progress', $this->shopware->state('10001'));
@@ -354,7 +355,7 @@ final class PrintWhenDueTest extends KernelTestCase
         $searches = 0;
         $this->shopware->before = function (RequestInterface $request) use (&$searches): void {
             if ('/api/search/order' === $request->getUri() && 2 === ++$searches) {
-                $this->shopware->setField('10001', 'shopbite_print_requested_at', '2027-01-02T12:00:00.000Z');
+                $this->shopware->setField('10001', self::REQUEST, '2027-01-02T12:00:00.000Z');
             }
         };
 
@@ -362,6 +363,143 @@ final class PrintWhenDueTest extends KernelTestCase
         $this->poll();
 
         self::assertSame(['10001'], $this->queued());
+    }
+
+    /**
+     * After the early print the order is no longer open, but its request looks pending until a newer
+     * print time is stored. No poll in that gap may print it a second time.
+     */
+    #[DataProvider('requestStaysPending')]
+    public function testPrintRequestForAnOpenOrderPrintsOnceWhileItLooksPending(?string $printAt, string $gap): void
+    {
+        $this->shopware->add('10001', [self::FIELD => $printAt, self::REQUEST => 'clock behind' === $gap ? '2027-01-02T12:00:30.000Z' : '2027-01-02T12:00:00.000Z']);
+        $this->openGap($gap);
+
+        $this->tick(5);
+
+        self::assertSame(['10001'], $this->printed());
+        self::assertSame([false], $this->reprintFlags(), 'the first receipt is no reprint');
+        self::assertSame('in_progress', $this->shopware->state('10001'));
+    }
+
+    /** @return iterable<string, array{string|null, string}> */
+    public static function requestStaysPending(): iterable
+    {
+        foreach (['waiting order' => '2027-01-09T17:00:00+01:00', 'order for today' => null] as $order => $printAt) {
+            yield $order.', storing the print time fails' => [$printAt, 'storing fails'];
+            yield $order.', poll before the print time is stored' => [$printAt, 'poll in between'];
+            yield $order.', clock of the printer 30 s behind' => [$printAt, 'clock behind'];
+        }
+    }
+
+    public function testRequestThatArrivesWhileTheJobIsQueuedPrintsOnce(): void
+    {
+        $this->shopware->add('10001');
+        $this->poll();
+        $this->shopware->setField('10001', self::REQUEST, '2027-01-02T12:00:00.000Z');
+        $this->openGap('storing fails');
+        $this->work();
+        $this->tick(2);
+
+        self::assertSame(['10001'], $this->printed());
+    }
+
+    public function testALaterRequestPrintsAgain(): void
+    {
+        $this->shopware->add('10001', [self::FIELD => '2027-01-09T17:00:00+01:00', self::REQUEST => '2027-01-02T12:00:00.000Z']);
+        $this->openGap('storing fails');
+        $this->tick(2);
+        self::assertSame(['10001'], $this->printed());
+
+        $this->shopware->setField('10001', self::REQUEST, '2027-01-02T12:05:00.000Z');
+        $this->clock->modify('2027-01-02 12:05:00');
+        $this->tick(3);
+
+        self::assertSame(['10001'], $this->printed());
+        self::assertSame([false, true], $this->reprintFlags());
+    }
+
+    public function testRequestedPrintIsRetriedAfterAFailure(): void
+    {
+        $this->shopware->add('10001', [self::FIELD => '2027-01-09T17:00:00+01:00', self::REQUEST => '2027-01-02T12:00:00.000Z']);
+        $this->openGap('storing fails');
+        $this->switchPrinterOff();
+        $this->tick(3);
+        self::assertSame('open', $this->shopware->state('10001'));
+
+        $this->printer = stream_socket_server($this->printerAddress);
+        $this->clock->sleep(60);
+        $this->tick(3);
+
+        self::assertSame(['10001'], $this->printed());
+        self::assertSame([false], $this->reprintFlags());
+    }
+
+    /** The lock of a request that is done must never hold back an order that is open again. */
+    public function testReopenedOrderPrintsAlthoughItsRequestIsDone(): void
+    {
+        $this->shopware->add('10001', [self::REQUEST => '2027-01-02T12:00:00.000Z']);
+        $this->openGap('storing fails');
+        $this->tick(2);
+        self::assertSame(['10001'], $this->printed());
+
+        $this->shopware->setState('10001', 'open');
+        $this->tick(2);
+        self::assertSame(['10001'], $this->printed());
+        self::assertSame('in_progress', $this->shopware->state('10001'));
+    }
+
+    public function testPrintingByHandWorksAlthoughTheRequestIsDone(): void
+    {
+        $this->shopware->add('10001', [self::REQUEST => '2027-01-02T12:00:00.000Z']);
+        $this->openGap('storing fails');
+        $this->tick(2);
+        self::assertSame(['10001'], $this->printed());
+
+        static::getContainer()->get(MessageBusInterface::class)->dispatch(new PrintOrderCommand('10001', true));
+        $this->work();
+        self::assertSame(['10001'], $this->printed());
+    }
+
+    /** A request counts for 24 hours, also for an order that waits. */
+    public function testForgottenPrintRequestDoesNotMakeAWaitingOrderDue(): void
+    {
+        $this->shopware->add('10001', [self::FIELD => '2027-01-02T14:00:00+01:00', self::REQUEST => '2027-01-01T11:59:59.000Z']);
+        $this->shopware->add('10002', [self::FIELD => '2027-01-02T14:00:00+01:00', self::REQUEST => '2027-01-01T12:00:00.000Z']);
+
+        $this->tick(2);
+        self::assertSame(['10002'], $this->printed());
+        self::assertSame('open', $this->shopware->state('10001'));
+
+        $this->clock->modify('2027-01-02 13:00:00');
+        $this->tick(2);
+        self::assertSame(['10001'], $this->printed());
+    }
+
+    public function testFullPageWithoutAPositionIsLoggedAndItsOrdersPrint(): void
+    {
+        $this->shopware->withoutAutoIncrement = true;
+        $this->shopware->add('10001');
+        $this->addWaitingOrders(48);
+        $this->shopware->add('10002');
+        $this->shopware->add('10003');
+
+        $this->poll();
+
+        self::assertSame(['10001', '10002'], $this->queued());
+        self::assertCount(1, $this->logger->recordsOfLevel('error'));
+        self::assertStringContainsString('autoIncrement', $this->logger->recordsOfLevel('error')[0]['message']);
+    }
+
+    public function testShortPageWithoutAPositionIsFine(): void
+    {
+        $this->shopware->withoutAutoIncrement = true;
+        $this->shopware->add('10001');
+
+        $this->tick(2);
+
+        self::assertSame(['10001'], $this->printed());
+        self::assertSame([], $this->logger->recordsOfLevel('error'));
     }
 
     public function testPrintingAWaitingOrderByHand(): void
@@ -385,6 +523,33 @@ final class PrintWhenDueTest extends KernelTestCase
         self::assertCount(1, glob(self::RECEIPT_DIR.'*'));
         self::assertCount(1, glob(self::RECEIPT_DIR.'10002_*'));
         self::assertSame('open', $this->shopware->state('10002'));
+    }
+
+    /** Why shopbite_printed_at is not, or not yet, newer than the request after a print. */
+    private function openGap(string $gap): void
+    {
+        $polled = false;
+        $this->shopware->before = match ($gap) {
+            'storing fails' => static function (RequestInterface $request): void {
+                'PATCH' !== $request->getMethod() || throw new \RuntimeException('Shopware down');
+            },
+            'poll in between' => function (RequestInterface $request) use (&$polled): void {
+                if ('PATCH' === $request->getMethod() && !$polled) {
+                    $polled = true;
+                    $this->poll();
+                }
+            },
+            'clock behind' => null,
+        };
+    }
+
+    /** @return list<bool> of every "printed" line in the log */
+    private function reprintFlags(): array
+    {
+        return array_values(array_map(
+            static fn (array $record) => $record['context']['reprint'],
+            array_filter($this->logger->recordsOfLevel('notice'), static fn (array $record) => 'Order {orderNumber} printed.' === $record['message']),
+        ));
     }
 
     /** Boots the container anew, as after a restart. Only the database is kept. */
