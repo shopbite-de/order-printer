@@ -116,7 +116,7 @@ class OrderRepositoryTest extends TestCase
                 ['orderNumber' => '10002'],
             ]]));
 
-        $numbers = $this->repository->findNewNumbers();
+        $numbers = iterator_to_array($this->repository->findNewNumbers(), false);
 
         $this->assertEquals($expectedNumbers, $numbers);
     }

@@ -9,13 +9,27 @@ Shopware 6 ──(Admin API, every 10 s)──► scheduler worker ──► SQL
                                                                                       └──► copy in data/receipts/
 ```
 
-1. The **scheduler worker** polls the Admin API every 10 seconds for orders in state *open* and queues one print job per order.
+1. The **scheduler worker** polls the Admin API every 10 seconds for orders in state *open* and queues one print job per order. An order for a later day waits until its receipt is due (see [Orders for another day](#orders-for-another-day)).
 2. The **print worker** renders the receipt (42 columns, order number, time, delivery or pickup (from the shipping method's `shopbite_fulfillment` custom field), address, items with extras, totals) and sends it to the printer. A copy of the raw bytes is kept in `data/receipts/`.
 3. Only after the receipt was printed is the order set to *in progress* in Shopware. A failed print leaves it *open* and is retried with backoff for about 30 minutes; the poll never queues the same order twice while a job is pending (see [Failure handling](#failure-handling)).
 
 Line items are printed by name, or by product number when the ShopBite Shopware plugin marks them with the `number` receipt print type (for example `26 +Knoblauch` instead of `Pizza Mix +Knoblauch`).
 
 Vouchers and other discounts stand in a block of their own below the dishes, with their name and negative amount. A discount on the shipping costs shows there with 0,00 €, and `Lieferkosten` is what is left of them. A line of any other type (custom lines, types of other plugins) is printed with its label, quantity and amount.
+
+### Orders for another day
+
+Two custom fields of the order, both ISO 8601 with an offset (`2027-01-02T17:00:00+01:00`), decide about orders a guest places for later:
+
+| Custom field         | Effect                                                                                                                                                      |
+| -------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `shopbite_print_at`  | The receipt is due at this moment. Until then the order is not printed and stays *open*; the first poll after it prints it, also when the service or the printer was off at that moment |
+| `shopbite_wished_at` | When the guest wants the food. If that is another day than the day of the order, the receipt says so below the shipping method: `VORBESTELLUNG Sa 02.01. 18:30` (time zone Europe/Berlin) |
+
+- An order without `shopbite_print_at`, or with an empty one, prints at once. So does one whose value cannot be read (no offset, no date); that leaves one warning in the log.
+- Only orders in state *open* are printed. An order that is cancelled, or set to *in progress* by hand, before it is due gets no receipt.
+- To print a waiting order early, use `app:print-order --order-number=…` or "Jetzt drucken" in the backoffice. It moves to *in progress* and does not print again when it is due.
+- The clock of the machine the service runs on decides when a receipt is due, so keep it synchronised (NTP).
 
 ## Quick start
 
@@ -88,7 +102,7 @@ All configuration is done through environment variables (`.env.local` on a host,
 | `bin/console printer:check [--dsn=…]`                | Is the printer reachable? Prints nothing, exit code 0/1, answers in under 5 s. Used as Docker health check    |
 | `bin/console printer:test [--dsn=…]`                 | Prints a test receipt with shop name, time, hostname and DSN through the same connector as real receipts      |
 | `bin/console app:print-order --order-number=10556`   | Prints one order. Add `--no-mark-in-progress` to leave the Shopware state untouched                          |
-| `bin/console app:print-order --all-open`             | Queues every order in state *open*                                                                            |
+| `bin/console app:print-order --all-open`             | Queues every order in state *open* whose receipt is due                                                       |
 | `bin/console messenger:consume scheduler_default`    | The poll worker                                                                                               |
 | `bin/console messenger:consume async`                | The print worker                                                                                              |
 | `bin/console messenger:failed:show` / `:remove <id>` | Inspect and clean up permanently failed print jobs                                                            |

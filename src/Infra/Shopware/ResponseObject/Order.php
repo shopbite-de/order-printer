@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Veliu\OrderPrinter\Infra\Shopware\ResponseObject;
 
 use Psl\Type\TypeInterface;
+use Veliu\OrderPrinter\Domain\Order\Moment;
 use Veliu\OrderPrinter\Domain\Receipt\ReceiptText;
 
 use function Psl\Type\array_key;
@@ -39,6 +40,7 @@ final readonly class Order
         public array $lineItems,
         public StateMachineState $stateMachineState,
         public \DateTimeImmutable $createdAt,
+        public ?\DateTimeImmutable $wishedAt = null,
     ) {
     }
 
@@ -54,6 +56,8 @@ final readonly class Order
             array_map([OrderLineItem::class, 'fromArray'], $data['lineItems']),
             StateMachineState::fromArray($data['stateMachineState']),
             new \DateTimeImmutable($data['createdAt']),
+            // custom fields may hold anything; a value nobody can read must not stop the receipt
+            Moment::parse(\is_array($data['customFields'] ?? null) ? $data['customFields']['shopbite_wished_at'] ?? null : null),
         );
     }
 
@@ -66,6 +70,7 @@ final readonly class Order
             'amountTotal' => union(float(), int()),
             'lineItems' => non_empty_vec(dict(array_key(), mixed())),
             'stateMachineState' => dict(array_key(), mixed()),
+            'customFields' => optional(mixed()),
         ], allowUnknownFields: true);
     }
 }

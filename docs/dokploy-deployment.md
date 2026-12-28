@@ -51,7 +51,7 @@ without the required ones.
 
 ### `dummy://` is a dry run
 
-With `PRINTER_DSN=dummy://` the instance polls the shop, renders every open order, archives the
+With `PRINTER_DSN=dummy://` the instance polls the shop, renders every open order that is due, archives the
 receipt copy under `/app/data/receipts/` and **leaves the order open**: nothing was printed, so
 nothing is marked. Every poll queues the same open orders again, which is intended; the copies
 overwrite each other (same file name per order). This is how a new instance is verified against

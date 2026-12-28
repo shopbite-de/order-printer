@@ -17,11 +17,17 @@ interface OrderRepositoryInterface
     public function getByOrderNumber(string $number): Order;
 
     /**
-     * @return string[]
+     * Numbers of the orders in state "open" whose receipt is due, oldest first. An order that waits
+     * for its print time (custom field shopbite_print_at) is left out until then.
      *
-     * @psalm-return list<non-empty-string>
+     * May fetch further pages while it is iterated: when that fails, the numbers returned before
+     * are valid.
+     *
+     * @return iterable<string>
+     *
+     * @psalm-return iterable<non-empty-string>
      */
-    public function findNewNumbers(): array;
+    public function findNewNumbers(): iterable;
 
     public function markInProgress(Order $order): void;
 

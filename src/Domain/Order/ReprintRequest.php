@@ -12,12 +12,15 @@ namespace Veliu\OrderPrinter\Domain\Order;
 final readonly class ReprintRequest
 {
     /**
+     * @param bool $isOpen the order is still in state "open"
+     *
      * @psalm-param non-empty-string $orderNumber
      * @psalm-param non-empty-string $requestedAt
      */
     public function __construct(
         public string $orderNumber,
         public string $requestedAt,
+        public bool $isOpen = false,
     ) {
     }
 }
