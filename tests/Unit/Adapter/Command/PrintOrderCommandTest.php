@@ -44,7 +44,7 @@ class PrintOrderCommandTest extends TestCase
         $this->io
             ->expects($this->once())
             ->method('success')
-            ->with('All open orders scheduled');
+            ->with('All open orders that are due scheduled');
 
         $result = ($this->command)(
             $this->io,

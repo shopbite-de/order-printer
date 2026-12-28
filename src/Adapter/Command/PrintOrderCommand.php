@@ -25,14 +25,14 @@ final readonly class PrintOrderCommand
         SymfonyStyle $io,
         #[Option(description: 'The shopware order number')]
         ?string $orderNumber = null,
-        #[Option(description: 'Print order with open state')]
+        #[Option(description: 'Print all orders with open state that are due; orders for later keep waiting')]
         bool $allOpen = false,
         #[Option(description: 'Will mark the order as in progress once printed')]
         bool $markInProgress = true,
     ): int {
         if ($allOpen) {
             $this->messageBus->dispatch(new PrintOpenOrdersMessage($markInProgress));
-            $io->success('All open orders scheduled');
+            $io->success('All open orders that are due scheduled');
         } elseif (null !== $orderNumber) {
             $this->messageBus->dispatch(new PrintOrderMessage($orderNumber, $markInProgress));
             $io->success(sprintf('Order "%s" scheduled', $orderNumber));

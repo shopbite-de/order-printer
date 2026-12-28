@@ -23,12 +23,12 @@ Two custom fields of the order, both ISO 8601 with an offset (`2027-01-02T17:00:
 
 | Custom field         | Effect                                                                                                                                                      |
 | -------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `shopbite_print_at`  | The receipt is due at this moment. Until then the order is not printed and stays *open*; the first poll after it prints it, also when the service or the printer was off at that moment |
+| `shopbite_print_at`  | The receipt is due at this moment. Until then the order is not printed and stays *open*; the first poll after it queues it, also when the service was off at that moment. When the printer was off, the receipt comes with the next retry, up to 5 minutes after the printer is back (see [Failure handling](#failure-handling)) |
 | `shopbite_wished_at` | When the guest wants the food. If that is another day than the day of the order, the receipt says so below the shipping method: `VORBESTELLUNG Sa 02.01. 18:30` (time zone Europe/Berlin) |
 
 - An order without `shopbite_print_at`, or with an empty one, prints at once. So does one whose value cannot be read (no offset, no date); that leaves one warning in the log.
-- Only orders in state *open* are printed. An order that is cancelled, or set to *in progress* by hand, before it is due gets no receipt.
-- To print a waiting order early, use `app:print-order --order-number=…` or "Jetzt drucken" in the backoffice. It moves to *in progress* and does not print again when it is due.
+- Only orders in state *open* are queued. An order that is cancelled, or set to *in progress* by hand, while it waits gets no receipt. Once it is due and its print job is queued, for example while the printer is off, the receipt still comes out even if the order is cancelled meanwhile.
+- To print a waiting order early, use `app:print-order --order-number=…` or "Jetzt drucken" in the backoffice. It moves to *in progress* and does not print again when it is due. With `--no-mark-in-progress` it stays *open* and prints again then.
 - The clock of the machine the service runs on decides when a receipt is due, so keep it synchronised (NTP).
 
 ## Quick start
