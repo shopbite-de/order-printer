@@ -7,6 +7,7 @@ namespace Veliu\OrderPrinter\Tests\Domain\Command;
 use PHPUnit\Framework\Attributes\CoversClass;
 use PHPUnit\Framework\MockObject\MockObject;
 use PHPUnit\Framework\TestCase;
+use Symfony\Component\Lock\Exception\LockAcquiringException;
 use Symfony\Component\Lock\LockFactory;
 use Symfony\Component\Lock\Store\InMemoryStore;
 use Symfony\Component\Messenger\Exception\UnrecoverableMessageHandlingException;
@@ -17,6 +18,7 @@ use Veliu\OrderPrinter\Domain\Order\Exception\OrderNotFound;
 use Veliu\OrderPrinter\Domain\Order\Order;
 use Veliu\OrderPrinter\Domain\Order\OrderRepositoryInterface;
 use Veliu\OrderPrinter\Domain\Service\PrintOrderProcessorInterface;
+use Veliu\OrderPrinter\Tests\Support\FailingLockStore;
 use Veliu\OrderPrinter\Tests\Support\SpyLogger;
 
 #[CoversClass(PrintOrderHandler::class)]
@@ -52,7 +54,7 @@ final class PrintOrderHandlerTest extends TestCase
     {
         $handler = new PrintOrderHandler($this->orderRepository, $this->printOrderProcessor, $this->logger, new LockFactory(new InMemoryStore()));
         $this->orderRepository->method('getByOrderNumber')->willReturn($this->createOrder('ORDER-123'));
-        $this->printOrderProcessor->expects($this->exactly(2))->method('__invoke');
+        $this->printOrderProcessor->expects($this->exactly(2))->method('__invoke')->willReturnCallback(static fn () => true);
 
         $handler(new PrintOrderCommand('ORDER-123', true, '2026-10-11T12:00:00.000Z'));
         // same request again (e.g. storing the print time failed): no second receipt
@@ -68,10 +70,12 @@ final class PrintOrderHandlerTest extends TestCase
         $handler = new PrintOrderHandler($this->orderRepository, $this->printOrderProcessor, $this->logger, new LockFactory(new InMemoryStore()));
         $this->orderRepository->method('getByOrderNumber')->willReturn($this->createOrder('ORDER-123'));
         $calls = 0;
-        $this->printOrderProcessor->method('__invoke')->willReturnCallback(static function () use (&$calls): void {
+        $this->printOrderProcessor->method('__invoke')->willReturnCallback(static function () use (&$calls) {
             if (1 === ++$calls) {
                 throw new \RuntimeException('Cannot connect to printer');
             }
+
+            return true;
         });
 
         try {
@@ -81,6 +85,99 @@ final class PrintOrderHandlerTest extends TestCase
         $handler(new PrintOrderCommand('ORDER-123', true, '2026-10-11T12:00:00.000Z'));
 
         self::assertSame(2, $calls);
+    }
+
+    /** Ten minutes while it prints, so a killed process does not block the request for long; 25 hours once it is out. */
+    public function testTheRequestIsLockedShortlyWhilePrintingAndLongAfterwards(): void
+    {
+        $store = new FailingLockStore();
+        $handler = $this->handlerWith($store);
+        $whilePrinting = [];
+        $this->printOrderProcessor->method('__invoke')->willReturnCallback(static function () use ($store, &$whilePrinting) {
+            $whilePrinting = $store->lifetimes;
+
+            return true;
+        });
+
+        $handler(new PrintOrderCommand('ORDER-123', true, '2026-10-11T12:00:00.000Z'));
+
+        self::assertSame([600.0], $whilePrinting);
+        self::assertSame([600.0, 90000.0], $store->lifetimes);
+    }
+
+    public function testRequestsOfTwoOrdersAtTheSameMomentBothPrint(): void
+    {
+        $handler = $this->handlerWith(new FailingLockStore());
+        $this->printOrderProcessor->expects($this->exactly(2))->method('__invoke')->willReturnCallback(static fn () => true);
+
+        $handler(new PrintOrderCommand('ORDER-123', true, '2026-10-11T12:00:00.000Z'));
+        $handler(new PrintOrderCommand('ORDER-124', true, '2026-10-11T12:00:00.000Z'));
+    }
+
+    /** One receipt too many is better than none: the print is not undone, and nothing is retried. */
+    public function testAfterThePrintAFailingLockIsOnlyLogged(): void
+    {
+        $store = new FailingLockStore();
+        $handler = $this->handlerWith($store);
+        $this->printOrderProcessor->method('__invoke')->willReturnCallback(static function () use ($store) {
+            return $store->broken = true;
+        });
+
+        $handler(new PrintOrderCommand('ORDER-123', true, '2026-10-11T12:00:00.000Z'));
+
+        self::assertCount(1, $this->logger->recordsOfLevel('warning'));
+        self::assertSame('ORDER-123', $this->logger->recordsOfLevel('warning')[0]['context']['orderNumber']);
+        self::assertCount(1, $this->logger->recordsOfLevel('notice'), 'printed');
+    }
+
+    public function testTheRequestsOwnJobIsRetriedWhenItCannotBeLocked(): void
+    {
+        $store = new FailingLockStore();
+        $store->broken = true;
+        $handler = $this->handlerWith($store);
+        $this->printOrderProcessor->expects($this->once())->method('__invoke')->willReturnCallback(static fn () => true);
+        $command = new PrintOrderCommand('ORDER-123', true, '2026-10-11T12:00:00.000Z');
+
+        try {
+            $handler($command);
+            self::fail('expected the failure of the lock store');
+        } catch (LockAcquiringException) {
+        }
+        $store->broken = false;
+        $handler($command);
+    }
+
+    public function testAnOpenOrderPrintsEvenWhenItsRequestCannotBeLocked(): void
+    {
+        $store = new FailingLockStore();
+        $store->broken = true;
+        $handler = $this->handlerWith($store, '2026-10-11T12:00:00.000Z');
+        $this->printOrderProcessor->expects($this->once())->method('__invoke')->willReturnCallback(static fn () => true);
+
+        $handler(new PrintOrderCommand('ORDER-123', true));
+
+        self::assertCount(1, $this->logger->recordsOfLevel('warning'));
+        self::assertCount(1, $this->logger->recordsOfLevel('notice'), 'printed');
+    }
+
+    public function testAFailingReleaseDoesNotHideThePrinterFailure(): void
+    {
+        $store = new FailingLockStore();
+        $handler = $this->handlerWith($store);
+        $this->printOrderProcessor->method('__invoke')->willReturnCallback(static function () use ($store): never {
+            $store->broken = true;
+            throw new \RuntimeException('Cannot connect to printer');
+        });
+
+        $this->expectExceptionMessage('Cannot connect to printer');
+        $handler(new PrintOrderCommand('ORDER-123', true, '2026-10-11T12:00:00.000Z'));
+    }
+
+    private function handlerWith(FailingLockStore $store, ?string $printRequestedAt = null): PrintOrderHandler
+    {
+        $this->orderRepository->method('getByOrderNumber')->willReturn($this->createOrder('ORDER-123', $printRequestedAt));
+
+        return new PrintOrderHandler($this->orderRepository, $this->printOrderProcessor, $this->logger, new LockFactory($store));
     }
 
     public function testPropagatesPrinterFailuresSoMessengerRetries(): void
@@ -110,7 +207,7 @@ final class PrintOrderHandlerTest extends TestCase
         ($this->handler)(new PrintOrderCommand('MISSING', true));
     }
 
-    private function createOrder(string $number): Order
+    private function createOrder(string $number, ?string $printRequestedAt = null): Order
     {
         return new Order(
             'some-identifier',
@@ -124,6 +221,7 @@ final class PrintOrderHandlerTest extends TestCase
             'Lieferung',
             new \DateTimeImmutable('2025-07-31'),
             false,
+            ...(null === $printRequestedAt ? [] : ['printRequestedAt' => $printRequestedAt]),
         );
     }
 }

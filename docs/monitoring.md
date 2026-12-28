@@ -74,6 +74,7 @@ Vector takes `level` and `message` from these lines into the fields `level` and 
 | `notice` | `Order <n> printed.` | receipt printed, one per order |
 | `warning` | `Printing order <n> failed (attempt <k>), will retry: …` | printer unreachable, Messenger retries (10 s up to 5 min) |
 | `warning` | `Order <n> is printed at once: shopbite_print_at cannot be read: …` | the print time of an order for a later day is broken, so its receipt came right away; logged once per order |
+| `warning` | `Order <n>… it may print twice…` | the lock of a "Jetzt drucken" request could not be taken or kept (database, or a print of more than 10 minutes); the receipt is out or on its way |
 | `error` | `Shopware returned open orders without autoIncrement: …` | the poll cannot read past the first page of open orders; the orders of that page print, later ones may not. Repeats every 10 s |
 | `error` | `Printing order <n> failed permanently after <k> attempt(s): …` | retries used up after about 30 minutes, the receipt was **not** printed |
 | `critical` | `Error thrown while handling message …PrintOpenOrdersCommand…` | poll failed (Shopware or its API unreachable), repeats every 10 s |

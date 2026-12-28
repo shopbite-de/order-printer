@@ -61,7 +61,9 @@ final readonly class FindOrderNumbersResponse implements ResponseInterface
         }
         $isFull = \count($orders) >= FindOrderNumbersRequest::PAGE_SIZE;
 
-        return new self($orders, $isFull && \is_int($last) ? $last : null, $isFull);
+        $last = \is_int($last) || \is_string($last) ? filter_var($last, \FILTER_VALIDATE_INT) : false;
+
+        return new self($orders, $isFull && false !== $last ? $last : null, $isFull);
     }
 
     #[\Override]

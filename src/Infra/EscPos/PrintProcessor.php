@@ -53,7 +53,7 @@ final readonly class PrintProcessor implements PrintOrderProcessorInterface
     }
 
     #[\Override]
-    public function __invoke(Order $order, bool $markInProgress): void
+    public function __invoke(Order $order, bool $markInProgress): bool
     {
         $this->createReceiptDirectoryIfNotExists();
         $file = $this->fileDirectory.sprintf('%s_%s.txt', str_replace('/', '-', $order->number), $order->createdAt->format('Y-m-d_H-i-s'));
@@ -102,6 +102,8 @@ final readonly class PrintProcessor implements PrintOrderProcessorInterface
                 ]);
             }
         }
+
+        return !$this->isDryRun();
     }
 
     private function isDryRun(): bool
