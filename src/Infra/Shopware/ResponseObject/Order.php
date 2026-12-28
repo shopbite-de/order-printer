@@ -7,6 +7,7 @@ namespace Veliu\OrderPrinter\Infra\Shopware\ResponseObject;
 use Psl\Type\TypeInterface;
 use Veliu\OrderPrinter\Domain\Order\Moment;
 use Veliu\OrderPrinter\Domain\Receipt\ReceiptText;
+use Veliu\OrderPrinter\Infra\Shopware\Api\Order\FindReprintRequestsResponse;
 
 use function Psl\Type\array_key;
 use function Psl\Type\dict;
@@ -31,6 +32,7 @@ final readonly class Order
      * @psalm-param non-empty-string $orderNumber
      * @psalm-param non-empty-string|null $customerComment
      * @psalm-param non-empty-list<OrderLineItem> $lineItems
+     * @psalm-param non-empty-string|null $printRequestedAt
      */
     public function __construct(
         public string $id,
@@ -41,12 +43,15 @@ final readonly class Order
         public StateMachineState $stateMachineState,
         public \DateTimeImmutable $createdAt,
         public ?\DateTimeImmutable $wishedAt = null,
+        public ?string $printRequestedAt = null,
     ) {
     }
 
     public static function fromArray(array $array): self
     {
         $data = self::arrayShape()->coerce($array);
+        // custom fields may hold anything; a value nobody can read must not stop the receipt
+        $customFields = \is_array($data['customFields'] ?? null) ? $data['customFields'] : [];
 
         return new self(
             $data['id'],
@@ -56,8 +61,8 @@ final readonly class Order
             array_map([OrderLineItem::class, 'fromArray'], $data['lineItems']),
             StateMachineState::fromArray($data['stateMachineState']),
             new \DateTimeImmutable($data['createdAt']),
-            // custom fields may hold anything; a value nobody can read must not stop the receipt
-            Moment::parse(\is_array($data['customFields'] ?? null) ? $data['customFields']['shopbite_wished_at'] ?? null : null),
+            Moment::parse($customFields['shopbite_wished_at'] ?? null),
+            FindReprintRequestsResponse::pendingRequest($customFields),
         );
     }
 

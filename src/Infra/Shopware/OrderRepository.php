@@ -15,6 +15,7 @@ use Veliu\OrderPrinter\Domain\Order\OpenOrder;
 use Veliu\OrderPrinter\Domain\Order\Order;
 use Veliu\OrderPrinter\Domain\Order\OrderItem;
 use Veliu\OrderPrinter\Domain\Order\OrderRepositoryInterface;
+use Veliu\OrderPrinter\Domain\Order\ReprintRequest;
 use Veliu\OrderPrinter\Domain\Receipt\ReceiptPositionPrintTypeEnum;
 use Veliu\OrderPrinter\Infra\Shopware\Api\Order\FindOrderNumbersRequest;
 use Veliu\OrderPrinter\Infra\Shopware\Api\Order\FindOrderNumbersResponse;
@@ -30,9 +31,6 @@ use Veliu\OrderPrinter\Infra\Shopware\ResponseObject\OrderLineItem;
 /** @psalm-api  */
 final readonly class OrderRepository implements OrderRepositoryInterface
 {
-    /** "Jetzt drucken" requests older than this are ignored (a forgotten request never prints days later). */
-    public const string REPRINT_WINDOW = 'PT24H';
-
     /** An unreadable print time is logged once per order and value, not by every poll. */
     private const float UNREADABLE_LOCK_TTL = 30 * 86400.0;
 
@@ -47,7 +45,7 @@ final readonly class OrderRepository implements OrderRepositoryInterface
     #[\Override]
     public function findReprintRequests(): array
     {
-        $since = $this->clock->now()->sub(new \DateInterval(self::REPRINT_WINDOW));
+        $since = $this->clock->now()->sub(new \DateInterval(ReprintRequest::WINDOW));
 
         return FindReprintRequestsResponse::fromResponse(
             $this->client->request(new FindReprintRequestsRequest($since))
@@ -99,6 +97,11 @@ final readonly class OrderRepository implements OrderRepositoryInterface
                 }
             }
             $after = $page->next;
+            if ($page->isFull && null === $after) {
+                $this->logger->error('Shopware returned open orders without autoIncrement: only the oldest {count} are read, later ones may not print.', [
+                    'count' => \count($page->orders),
+                ]);
+            }
         } while (null !== $after);
     }
 
@@ -151,6 +154,7 @@ final readonly class OrderRepository implements OrderRepositoryInterface
             $orderDelivery->order->createdAt,
             $orderDelivery->shippingMethod->isPickup,
             $orderDelivery->order->wishedAt,
+            $orderDelivery->order->printRequestedAt,
         );
     }
 

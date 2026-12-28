@@ -18,6 +18,7 @@ final readonly class Order
      * @psalm-param non-empty-string $shippingCost
      * @psalm-param non-empty-list<OrderItem> $items
      * @psalm-param non-empty-string $shippingMethodName
+     * @psalm-param non-empty-string|null $printRequestedAt
      */
     public function __construct(
         public string $identifier,
@@ -34,6 +35,8 @@ final readonly class Order
         public bool $isPickup,
         // the moment the guest wants the food, only set for an order placed for a certain time
         public ?\DateTimeImmutable $wishedAt = null,
+        // "Jetzt drucken" from the backoffice, not printed since; the time as Shopware returns it
+        public ?string $printRequestedAt = null,
     ) {
     }
 }

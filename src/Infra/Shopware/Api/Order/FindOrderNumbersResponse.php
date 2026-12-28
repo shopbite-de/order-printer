@@ -23,13 +23,15 @@ final readonly class FindOrderNumbersResponse implements ResponseInterface
 {
     /**
      * @param OpenOrder[] $orders
-     * @param int|null    $next   where the next page continues, null when this is the last one
+     * @param int|null    $next   where the next page continues, null when there is none
+     * @param bool        $isFull there may be more orders than these
      *
      * @psalm-param list<OpenOrder> $orders
      */
     public function __construct(
         public array $orders,
         public ?int $next = null,
+        public bool $isFull = false,
     ) {
     }
 
@@ -49,15 +51,17 @@ final readonly class FindOrderNumbersResponse implements ResponseInterface
         foreach ($data['data'] as $order) {
             // One odd order must not stop the poll for all others, so its fields may be anything.
             $fields = \is_array($order['customFields'] ?? null) ? $order['customFields'] : [];
+            $requestedAt = FindReprintRequestsResponse::pendingRequest($fields);
             $orders[] = new OpenOrder(
                 $order['orderNumber'],
                 $fields['shopbite_print_at'] ?? null,
-                null !== FindReprintRequestsResponse::pendingRequest($fields),
+                null === $requestedAt ? null : new \DateTimeImmutable($requestedAt),
             );
             $last = $order['autoIncrement'] ?? null;
         }
+        $isFull = \count($orders) >= FindOrderNumbersRequest::PAGE_SIZE;
 
-        return new self($orders, \count($orders) < FindOrderNumbersRequest::PAGE_SIZE ? null : $last);
+        return new self($orders, $isFull && \is_int($last) ? $last : null, $isFull);
     }
 
     #[\Override]
@@ -67,7 +71,7 @@ final readonly class FindOrderNumbersResponse implements ResponseInterface
             'total' => uint(),
             'data' => vec(shape([
                 'orderNumber' => non_empty_string(),
-                'autoIncrement' => optional(uint()),
+                'autoIncrement' => optional(mixed()),
                 'customFields' => optional(mixed()),
             ], allowUnknownFields: true)),
         ], allowUnknownFields: true);

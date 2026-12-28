@@ -24,6 +24,9 @@ final class FakeShopware implements ClientInterface
     /** @var (\Closure(RequestInterface): void)|null called before every request, may throw */
     public ?\Closure $before = null;
 
+    /** Leaves autoIncrement out of every answer, which no Shopware version does so far. */
+    public bool $withoutAutoIncrement = false;
+
     /** @param array<string, mixed>|null $customFields */
     public function add(string $number, ?array $customFields = null, string $createdAt = '2027-01-01T11:00:00.000+00:00'): void
     {
@@ -111,7 +114,10 @@ final class FakeShopware implements ClientInterface
         }
 
         return array_map(
-            static fn (array $order) => self::project($order, $body, $body['associations'] ?? []),
+            fn (array $order) => array_diff_key(
+                self::project($order, $body, $body['associations'] ?? []),
+                $this->withoutAutoIncrement ? ['autoIncrement' => null] : [],
+            ),
             \array_slice($orders, 0, $limit),
         );
     }

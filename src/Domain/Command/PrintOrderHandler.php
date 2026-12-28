@@ -41,17 +41,26 @@ final readonly class PrintOrderHandler
             throw new UnrecoverableMessageHandlingException($e->getMessage(), 0, $e);
         }
 
+        // Every print answers a pending request, not only the job the request queued: the first print of
+        // an open order takes the lock too. Otherwise the order is no longer open but its request still
+        // looks pending until a newer print time is stored, and a poll in that gap would print it again.
+        $requestedAt = $command->reprintRequestedAt ?? $order->printRequestedAt;
         $reprintLock = null;
-        if (null !== $command->reprintRequestedAt && null !== $this->lockFactory) {
+        if (null !== $requestedAt && null !== $this->lockFactory) {
             $reprintLock = $this->lockFactory->createLock(
-                'reprinted-'.md5($command->orderNumber.$command->reprintRequestedAt),
+                'reprinted-'.md5($command->orderNumber.$requestedAt),
                 self::REPRINT_LOCK_TTL,
                 autoRelease: false,
             );
             if (!$reprintLock->acquire()) {
-                $this->logger->info('Reprint of order {orderNumber} already done.', ['orderNumber' => $command->orderNumber]);
+                // Only the request itself is done. An open order (reopened) or one printed by hand
+                // still has to come out.
+                if (null !== $command->reprintRequestedAt) {
+                    $this->logger->info('Reprint of order {orderNumber} already done.', ['orderNumber' => $command->orderNumber]);
 
-                return;
+                    return;
+                }
+                $reprintLock = null;
             }
         }
 
