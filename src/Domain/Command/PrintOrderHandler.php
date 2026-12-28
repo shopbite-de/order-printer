@@ -6,7 +6,9 @@ namespace Veliu\OrderPrinter\Domain\Command;
 
 use Psr\Log\LoggerInterface;
 use Psr\Log\NullLogger;
+use Symfony\Component\Lock\Exception\ExceptionInterface as LockException;
 use Symfony\Component\Lock\LockFactory;
+use Symfony\Component\Lock\LockInterface;
 use Symfony\Component\Messenger\Attribute\AsMessageHandler;
 use Symfony\Component\Messenger\Exception\UnrecoverableMessageHandlingException;
 use Veliu\OrderPrinter\Domain\Order\Exception\OrderNotFound;
@@ -23,6 +25,14 @@ final readonly class PrintOrderHandler
      * the poll looks back for requests.
      */
     public const float REPRINT_LOCK_TTL = 90000.0;
+
+    /**
+     * While it prints, the request is locked for a short time only: a process that is killed cannot
+     * release the lock, and the request must not count as done without a receipt. Well above the
+     * slowest attempt: 5 s to connect, 60 s for the printer to take the data, and three requests to
+     * Shopware (new token, state, print time) that give up after 60 s without an answer.
+     */
+    public const float PRINTING_LOCK_TTL = 600.0;
 
     public function __construct(
         private OrderRepositoryInterface $orderRepository,
@@ -49,10 +59,20 @@ final readonly class PrintOrderHandler
         if (null !== $requestedAt && null !== $this->lockFactory) {
             $reprintLock = $this->lockFactory->createLock(
                 'reprinted-'.md5($command->orderNumber.$requestedAt),
-                self::REPRINT_LOCK_TTL,
+                self::PRINTING_LOCK_TTL,
                 autoRelease: false,
             );
-            if (!$reprintLock->acquire()) {
+            try {
+                $acquired = $reprintLock->acquire();
+            } catch (LockException $e) {
+                // The job of the request is retried. Any other print does not depend on the lock.
+                if (null !== $command->reprintRequestedAt) {
+                    throw $e;
+                }
+                $this->warnAboutLock($command, 'Order {orderNumber}: locking its print request failed, it may print twice: {error}', $e);
+                $acquired = false;
+            }
+            if (!$acquired) {
                 // Only the request itself is done. An open order (reopened) or one printed by hand
                 // still has to come out.
                 if (null !== $command->reprintRequestedAt) {
@@ -67,18 +87,63 @@ final readonly class PrintOrderHandler
         try {
             // Throws when the printer is unreachable: the message is retried by Messenger and the
             // order stays "open" in Shopware, because the processor marks it only after printing.
-            ($this->printOrderProcessor)($order, $command->markInProgress);
+            $printed = ($this->printOrderProcessor)($order, $command->markInProgress);
         } catch (\Throwable $e) {
             // nothing came out: the retry may print
-            $reprintLock?->release();
+            $this->release($reprintLock);
 
             throw $e;
         }
+
+        // a dry run answers no request
+        $printed ? $this->keepLocked($reprintLock, $command) : $this->release($reprintLock);
 
         // Monitoring counts these lines to notice an evening without a single receipt.
         $this->logger->notice('Order {orderNumber} printed.', [
             'orderNumber' => $command->orderNumber,
             'reprint' => null !== $command->reprintRequestedAt,
         ]);
+    }
+
+    /**
+     * The receipt is out: the request is done for as long as a poll may still find it. Never throws,
+     * because a retry would print again for certain; without the lock that is only possible.
+     */
+    private function keepLocked(?LockInterface $lock, PrintOrderCommand $command): void
+    {
+        if (null === $lock) {
+            return;
+        }
+
+        try {
+            $held = $lock->isAcquired();
+            // also takes back an expired lock, and throws when another process holds it by now
+            $lock->refresh(self::REPRINT_LOCK_TTL);
+            if (!$held) {
+                $this->warnAboutLock($command, 'Order {orderNumber}: printing took longer than its request was locked, it may print twice.');
+            }
+        } catch (\Throwable $e) {
+            $this->warnAboutLock($command, 'Order {orderNumber} printed, but its request could not be kept locked, it may print twice: {error}', $e);
+        }
+    }
+
+    private function release(?LockInterface $lock): void
+    {
+        try {
+            $lock?->release();
+        } catch (LockException) {
+            // it expires on its own; what made the print fail matters more
+        }
+    }
+
+    private function warnAboutLock(PrintOrderCommand $command, string $message, ?\Throwable $e = null): void
+    {
+        $context = ['orderNumber' => $command->orderNumber];
+        if (null !== $e) {
+            $e = $e->getPrevious() ?? $e;
+            // "someone else holds the lock" comes without a message
+            $context['error'] = $e->getMessage() ?: $e::class;
+        }
+        $this->logger->warning($message, $context);
     }
 }

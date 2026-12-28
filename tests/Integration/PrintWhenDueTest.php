@@ -9,6 +9,7 @@ use PHPUnit\Framework\Attributes\DataProvider;
 use Symfony\Bundle\FrameworkBundle\Test\KernelTestCase;
 use Symfony\Component\Clock\MockClock;
 use Symfony\Component\EventDispatcher\EventDispatcher;
+use Symfony\Component\Lock\LockFactory;
 use Symfony\Component\Messenger\Event\WorkerRunningEvent;
 use Symfony\Component\Messenger\MessageBusInterface;
 use Symfony\Component\Messenger\Transport\InMemory\InMemoryTransport;
@@ -16,7 +17,10 @@ use Symfony\Component\Messenger\Worker;
 use Veliu\OrderPrinter\Domain\Api\RequestInterface;
 use Veliu\OrderPrinter\Domain\Command\PrintOpenOrdersCommand;
 use Veliu\OrderPrinter\Domain\Command\PrintOrderCommand;
+use Veliu\OrderPrinter\Domain\Command\PrintOrderHandler;
+use Veliu\OrderPrinter\Domain\Service\PrintOrderProcessorInterface;
 use Veliu\OrderPrinter\Infra\Shopware\Api\Client;
+use Veliu\OrderPrinter\Infra\Shopware\OrderRepository;
 use Veliu\OrderPrinter\Tests\Support\FakeShopware;
 use Veliu\OrderPrinter\Tests\Support\SpyLogger;
 
@@ -461,6 +465,100 @@ final class PrintWhenDueTest extends KernelTestCase
         self::assertSame(['10001'], $this->printed());
     }
 
+    /** The worker was killed after it had locked the request, before anything was printed. */
+    public function testRequestWhosePrintWasKilledPrintsWhenItsJobIsHandedOutAgain(): void
+    {
+        $this->shopware->add('10001', [self::REQUEST => '2027-01-02T12:00:00.000Z']);
+        $this->shopware->setState('10001', 'in_progress');
+        $job = new PrintOrderCommand('10001', true, '2027-01-02T12:00:00.000Z');
+        $this->killWhilePrinting($job);
+
+        // the queue hands out the job of a dead worker again after an hour
+        $this->ageLocks(3600);
+        static::getContainer()->get(MessageBusInterface::class)->dispatch($job);
+        $this->work();
+
+        self::assertSame(['10001'], $this->printed());
+    }
+
+    public function testKilledFirstPrintDoesNotSwallowTheRequestWhenTheOrderIsMovedOnByHand(): void
+    {
+        $this->shopware->add('10001', [self::REQUEST => '2027-01-02T12:00:00.000Z']);
+        $this->killWhilePrinting(new PrintOrderCommand('10001', true));
+        $this->shopware->setState('10001', 'in_progress');
+
+        $this->tick();
+        $this->ageLocks(601);
+        $this->tick(2);
+
+        self::assertSame(['10001'], $this->printed());
+    }
+
+    public function testRequestStaysLockedLongAfterThePrint(): void
+    {
+        $this->shopware->add('10001', [self::REQUEST => '2027-01-02T12:00:00.000Z']);
+        $this->openGap('storing fails');
+        $this->tick();
+        self::assertSame(['10001'], $this->printed());
+
+        $this->ageLocks(24 * 3600);
+        $this->tick();
+        self::assertSame([], $this->printed());
+    }
+
+    /** Longer than the lock lasts: nobody took it, so it is taken back, but the log says so. */
+    public function testPrintThatOutlivesItsLockIsLoggedAndLockedAgain(): void
+    {
+        $this->shopware->add('10001', [self::REQUEST => '2027-01-02T12:00:00.000Z']);
+        $this->shopware->before = function (RequestInterface $request): void {
+            if ('PATCH' === $request->getMethod()) {
+                $this->ageLocks(601);
+                throw new \RuntimeException('Shopware down');
+            }
+        };
+
+        $this->tick(3);
+
+        self::assertSame(['10001'], $this->printed());
+        self::assertCount(1, array_filter(
+            $this->logger->recordsOfLevel('warning'),
+            static fn (array $record) => str_contains($record['message'], 'took longer'),
+        ));
+    }
+
+    public function testLockTakenByAnotherProcessDuringASlowPrintIsLogged(): void
+    {
+        $this->shopware->add('10001', [self::REQUEST => '2027-01-02T12:00:00.000Z']);
+        $this->shopware->before = function (RequestInterface $request): void {
+            if ('PATCH' === $request->getMethod()) {
+                $this->ageLocks(601);
+                $key = 'reprinted-'.md5('10001'.'2027-01-02T12:00:00.000Z');
+                self::assertTrue(static::getContainer()->get(LockFactory::class)->createLock($key, 600, false)->acquire());
+            }
+        };
+
+        $this->tick(3);
+
+        self::assertSame(['10001'], $this->printed());
+        $warnings = $this->logger->recordsOfLevel('warning');
+        self::assertCount(1, $warnings);
+        self::assertStringContainsString('could not be kept locked', $warnings[0]['message']);
+        self::assertStringContainsString('LockConflictedException', $warnings[0]['context']['error']);
+    }
+
+    public function testDryRunDoesNotUseUpAPrintRequest(): void
+    {
+        $this->startPrintService('dummy://');
+        $this->shopware->add('10001', [self::REQUEST => '2027-01-02T12:00:00.000Z']);
+        $this->shopware->setState('10001', 'in_progress');
+        $this->tick(2);
+
+        $this->startPrintService($this->printerAddress);
+        $this->tick(2);
+
+        self::assertSame(['10001'], $this->printed());
+    }
+
     /** A request counts for 24 hours, also for an order that waits. */
     public function testForgottenPrintRequestDoesNotMakeAWaitingOrderDue(): void
     {
@@ -550,6 +648,24 @@ final class PrintWhenDueTest extends KernelTestCase
             static fn (array $record) => $record['context']['reprint'],
             array_filter($this->logger->recordsOfLevel('notice'), static fn (array $record) => 'Order {orderNumber} printed.' === $record['message']),
         ));
+    }
+
+    /** The print stops for good halfway: nothing after it runs, no lock is released. */
+    private function killWhilePrinting(PrintOrderCommand $job): void
+    {
+        $container = static::getContainer();
+        $printer = self::createStub(PrintOrderProcessorInterface::class);
+        $printer->method('__invoke')->willReturnCallback(static fn () => \Fiber::suspend('printing'));
+        $handler = new PrintOrderHandler($container->get(OrderRepository::class), $printer, $this->logger, $container->get(LockFactory::class));
+
+        $process = new \Fiber(static fn () => $handler($job));
+        self::assertSame('printing', $process->start());
+    }
+
+    /** The locks run on the real clock of the database, so time passes by moving their end. */
+    private function ageLocks(int $seconds): void
+    {
+        static::getContainer()->get(Connection::class)->executeStatement('UPDATE lock_keys SET key_expiration = key_expiration - :seconds', ['seconds' => $seconds]);
     }
 
     /** Boots the container anew, as after a restart. Only the database is kept. */
