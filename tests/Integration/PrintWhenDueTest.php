@@ -1,0 +1,493 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Veliu\OrderPrinter\Tests\Integration;
+
+use Doctrine\DBAL\Connection;
+use PHPUnit\Framework\Attributes\DataProvider;
+use Symfony\Bundle\FrameworkBundle\Test\KernelTestCase;
+use Symfony\Component\Clock\MockClock;
+use Symfony\Component\EventDispatcher\EventDispatcher;
+use Symfony\Component\Messenger\Event\WorkerRunningEvent;
+use Symfony\Component\Messenger\MessageBusInterface;
+use Symfony\Component\Messenger\Transport\InMemory\InMemoryTransport;
+use Symfony\Component\Messenger\Worker;
+use Veliu\OrderPrinter\Domain\Api\RequestInterface;
+use Veliu\OrderPrinter\Domain\Command\PrintOpenOrdersCommand;
+use Veliu\OrderPrinter\Domain\Command\PrintOrderCommand;
+use Veliu\OrderPrinter\Infra\Shopware\Api\Client;
+use Veliu\OrderPrinter\Tests\Support\FakeShopware;
+use Veliu\OrderPrinter\Tests\Support\SpyLogger;
+
+/**
+ * Walks the states and events of an order that is printed later (custom field shopbite_print_at): poll,
+ * queue, worker and printer are the real ones, Shopware is FakeShopware, the clock is a mock.
+ */
+final class PrintWhenDueTest extends KernelTestCase
+{
+    private const string RECEIPT_DIR = __DIR__.'/../../var/tests/receipts/';
+    private const string FIELD = 'shopbite_print_at';
+
+    private FakeShopware $shopware;
+    private MockClock $clock;
+    private SpyLogger $logger;
+    private InMemoryTransport $queue;
+    /** @var resource|null */
+    private $printer;
+    private string $printerAddress;
+    private ?string $originalPrinterDsn = null;
+
+    #[\Override]
+    protected function setUp(): void
+    {
+        $this->originalPrinterDsn = $_SERVER['PRINTER_DSN'] ?? null;
+        $this->shopware = new FakeShopware();
+        $this->clock = new MockClock('2027-01-02 12:00:00', 'UTC');
+        $this->logger = new SpyLogger();
+        $this->printer = stream_socket_server('tcp://127.0.0.1:0');
+        $this->printerAddress = 'tcp://'.stream_socket_get_name($this->printer, false);
+        $this->startPrintService($this->printerAddress);
+        // the locks live in the database of the service and survive a restart
+        static::getContainer()->get(Connection::class)->executeStatement('DROP TABLE IF EXISTS lock_keys');
+        $this->cleanReceipts();
+    }
+
+    #[\Override]
+    protected function tearDown(): void
+    {
+        $this->switchPrinterOff();
+        $this->cleanReceipts();
+        if (null === $this->originalPrinterDsn) {
+            unset($_SERVER['PRINTER_DSN'], $_ENV['PRINTER_DSN']);
+        } else {
+            $_SERVER['PRINTER_DSN'] = $_ENV['PRINTER_DSN'] = $this->originalPrinterDsn;
+        }
+        parent::tearDown();
+    }
+
+    /** @param array<string, mixed>|null $customFields */
+    #[DataProvider('printedAtOnce')]
+    public function testPrintsAtOnceExactlyOnceWithoutAWarning(?array $customFields): void
+    {
+        $this->shopware->add('10001', $customFields);
+
+        $this->tick(3);
+
+        self::assertSame(['10001'], $this->printed());
+        self::assertSame('in_progress', $this->shopware->state('10001'));
+        self::assertSame([], $this->logger->recordsOfLevel('warning'));
+    }
+
+    /** @return iterable<string, array{array<string, mixed>|null}> */
+    public static function printedAtOnce(): iterable
+    {
+        yield 'no custom fields' => [null];
+        yield 'empty custom fields' => [[]];
+        yield 'other custom fields' => [['acme' => ['a' => 1]]];
+        yield 'null' => [[self::FIELD => null]];
+        yield 'empty' => [[self::FIELD => '']];
+        yield 'blank' => [[self::FIELD => '  ']];
+        yield 'past' => [[self::FIELD => '2027-01-02T12:59:59+01:00']];
+        yield 'this very moment' => [[self::FIELD => '2027-01-02T13:00:00+01:00']];
+        yield 'long past' => [[self::FIELD => '2026-12-01T13:00:00+01:00']];
+    }
+
+    #[DataProvider('unreadable')]
+    public function testUnreadablePrintTimePrintsAtOnceAndWarnsOnce(mixed $value): void
+    {
+        $this->shopware->add('10001', [self::FIELD => $value]);
+
+        // several polls see the order before the worker gets to print it
+        $this->poll();
+        $this->poll();
+        $this->tick(2);
+
+        self::assertSame(['10001'], $this->printed());
+        self::assertSame('in_progress', $this->shopware->state('10001'));
+        self::assertCount(1, $this->unreadableWarnings());
+        self::assertSame('10001', $this->unreadableWarnings()[0]['context']['orderNumber']);
+    }
+
+    public function testARestartDoesNotRepeatTheWarning(): void
+    {
+        $this->shopware->add('10001', [self::FIELD => 'quatsch']);
+
+        $this->poll();
+        $this->startPrintService($this->printerAddress);
+        $this->poll();
+
+        self::assertCount(1, $this->unreadableWarnings());
+    }
+
+    /** @return iterable<string, array{mixed}> */
+    public static function unreadable(): iterable
+    {
+        yield 'words' => ['quatsch'];
+        yield 'words PHP reads as a date' => ['tomorrow'];
+        yield 'no offset' => ['2027-01-09T17:00:00'];
+        yield 'a day that does not exist' => ['2027-02-30T17:00:00+01:00'];
+        yield 'an hour that does not exist' => ['2027-01-09T25:00:00+01:00'];
+        yield 'a number' => [1830000000];
+        yield 'a list' => [['2027-01-09T17:00:00+01:00']];
+        yield 'an offset that does not exist' => ['2027-01-09T17:00:00+99:99'];
+    }
+
+    #[DataProvider('dueMoments')]
+    public function testWaitsUntilTheMomentAndThenPrintsExactlyOnce(string $printAt, string $lastPollBefore, string $firstPollAfter): void
+    {
+        $this->shopware->add('10001', [self::FIELD => $printAt]);
+
+        $this->tick(2);
+        $this->clock->modify($lastPollBefore);
+        $this->tick();
+        self::assertSame([], $this->printed());
+        self::assertSame('open', $this->shopware->state('10001'));
+        self::assertSame([], glob(self::RECEIPT_DIR.'*'), 'no receipt copy either');
+
+        $this->clock->modify($firstPollAfter);
+        $this->tick(3);
+        self::assertSame(['10001'], $this->printed());
+        self::assertSame('in_progress', $this->shopware->state('10001'));
+        self::assertSame([], $this->logger->recordsOfLevel('warning'));
+    }
+
+    /** @return iterable<string, array{string, string, string}> */
+    public static function dueMoments(): iterable
+    {
+        yield 'offset of the shop' => ['2027-01-09T17:00:00+01:00', '2027-01-09 15:59:59', '2027-01-09 16:00:00'];
+        yield 'UTC, as Shopware returns a date field' => ['2027-01-09T16:00:00.000+00:00', '2027-01-09 15:59:59', '2027-01-09 16:00:00'];
+        yield 'Z' => ['2027-01-09T16:00:00Z', '2027-01-09 15:59:59', '2027-01-09 16:00:00'];
+        yield 'before the change to summer time' => ['2027-03-28T01:30:00+01:00', '2027-03-28 00:29:59', '2027-03-28 00:30:00'];
+        yield 'after the change to summer time' => ['2027-03-28T17:00:00+02:00', '2027-03-28 14:59:59', '2027-03-28 15:00:00'];
+        yield 'first 02:30 when summer time ends' => ['2027-10-31T02:30:00+02:00', '2027-10-31 00:29:59', '2027-10-31 00:30:00'];
+        yield 'second 02:30 when summer time ends' => ['2027-10-31T02:30:00+01:00', '2027-10-31 01:29:59', '2027-10-31 01:30:00'];
+    }
+
+    public function testPrintTimeMovedForwardOrRemovedPrintsWithTheNextPoll(): void
+    {
+        $this->shopware->add('10001', [self::FIELD => '2027-01-09T17:00:00+01:00']);
+        $this->shopware->add('10002', [self::FIELD => '2027-01-09T17:00:00+01:00']);
+        $this->tick();
+        self::assertSame([], $this->printed());
+
+        $this->shopware->setField('10001', self::FIELD, '2027-01-02T12:30:00+01:00');
+        $this->shopware->removeField('10002', self::FIELD);
+        $this->tick(2);
+
+        self::assertSame(['10001', '10002'], $this->printed());
+    }
+
+    public function testPrintTimeMovedBackWaitsForTheNewOne(): void
+    {
+        $this->shopware->add('10001', [self::FIELD => '2027-01-09T17:00:00+01:00']);
+        $this->tick();
+        $this->shopware->setField('10001', self::FIELD, '2027-01-10T17:00:00+01:00');
+
+        $this->clock->modify('2027-01-09 20:00:00');
+        $this->tick();
+        self::assertSame([], $this->printed());
+
+        $this->clock->modify('2027-01-10 16:00:00');
+        $this->tick(2);
+        self::assertSame(['10001'], $this->printed());
+    }
+
+    public function testRestartWhileWaitingAndServiceOffAtTheDueMoment(): void
+    {
+        $this->shopware->add('10001', [self::FIELD => '2027-01-09T17:00:00+01:00']);
+        $this->tick();
+        $this->startPrintService($this->printerAddress);
+        $this->tick();
+        self::assertSame([], $this->printed());
+
+        // off from the morning until three hours after the due moment
+        $this->clock->modify('2027-01-09 19:00:00');
+        $this->startPrintService($this->printerAddress);
+        $this->tick(2);
+        $this->startPrintService($this->printerAddress);
+        $this->tick(2);
+
+        self::assertSame(['10001'], $this->printed());
+    }
+
+    public function testPrinterOffAtTheDueMomentPrintsOnceWhenItIsBack(): void
+    {
+        $this->shopware->add('10001', [self::FIELD => '2027-01-02T14:00:00+01:00']);
+        $this->tick();
+        $this->switchPrinterOff();
+
+        $this->clock->modify('2027-01-02 13:00:00');
+        $this->tick(2);
+        self::assertSame('open', $this->shopware->state('10001'));
+
+        $this->printer = stream_socket_server($this->printerAddress);
+        $this->clock->sleep(60);
+        $this->tick(3);
+
+        self::assertSame(['10001'], $this->printed());
+        self::assertSame('in_progress', $this->shopware->state('10001'));
+    }
+
+    public function testCancelledWhileItWaitsIsNeverPrinted(): void
+    {
+        $this->shopware->add('10001', [self::FIELD => '2027-01-09T17:00:00+01:00']);
+        $this->tick();
+        $this->shopware->setState('10001', 'cancelled');
+
+        $this->clock->modify('2027-01-09 16:00:00');
+        $this->tick(2);
+
+        self::assertSame([], $this->printed());
+        self::assertSame('cancelled', $this->shopware->state('10001'));
+    }
+
+    public function testFailedPollIsMadeUpForByTheNextOne(): void
+    {
+        $this->shopware->add('10001', [self::FIELD => '2027-01-09T17:00:00+01:00']);
+        $this->tick();
+
+        $this->clock->modify('2027-01-09 16:00:00');
+        $this->shopware->before = static fn () => throw new \RuntimeException('Shopware down');
+        $this->failingPoll();
+        self::assertSame([], $this->printed());
+
+        $this->shopware->before = null;
+        $this->tick(2);
+        self::assertSame(['10001'], $this->printed());
+    }
+
+    public function testAFailingLaterPageDoesNotHoldBackTheOrdersBeforeIt(): void
+    {
+        $this->shopware->add('10001');
+        $this->addWaitingOrders(60);
+        $this->shopware->add('10002');
+
+        $searches = 0;
+        $this->shopware->before = static function (RequestInterface $request) use (&$searches): void {
+            if ('/api/search/order' === $request->getUri() && 2 === ++$searches) {
+                throw new \RuntimeException('Shopware down');
+            }
+        };
+        $this->failingPoll();
+        self::assertSame(['10001'], $this->queued());
+
+        $this->shopware->before = null;
+        $this->tick(2);
+        self::assertSame(['10001', '10002'], $this->printed());
+    }
+
+    public function testOverlappingPollsQueueADueOrderOnce(): void
+    {
+        $this->shopware->add('10001', [self::FIELD => '2027-01-02T13:00:00+01:00']);
+        $this->shopware->add('10002', [self::FIELD => '2027-01-09T17:00:00+01:00']);
+
+        // the second poll starts while the first one waits for the answer of Shopware
+        $inner = false;
+        $this->shopware->before = function () use (&$inner): void {
+            if (!$inner) {
+                $inner = true;
+                $this->poll();
+            }
+        };
+        $this->poll();
+        $this->shopware->before = null;
+
+        self::assertSame(['10001'], $this->queued());
+        $this->tick(2);
+        self::assertSame(['10001'], $this->printed());
+    }
+
+    /** Shopware returns at most 500 orders for one search. */
+    public function testMoreWaitingOrdersThanAPageDoNotHideADueOne(): void
+    {
+        $this->addWaitingOrders(520);
+        $this->shopware->add('10001');
+        $this->shopware->add('10002', [self::FIELD => '2027-01-02T12:00:00+01:00']);
+
+        $this->poll();
+        self::assertSame(['10001', '10002'], $this->queued());
+        $this->tick(2);
+
+        self::assertSame(['10001', '10002'], $this->printed());
+    }
+
+    /** The orders leave the state "open" while the pages are read; none may be skipped by that. */
+    public function testOrdersLeavingTheSearchWhileThePagesAreRead(): void
+    {
+        for ($i = 0; $i < 120; ++$i) {
+            $this->shopware->add($numbers[] = (string) (10000 + $i));
+        }
+        $this->shopware->before = function (RequestInterface $request) use ($numbers): void {
+            if ('/api/search/order' === $request->getUri()) {
+                foreach (\array_slice($this->queued(), 0, 40) as $number) {
+                    $this->shopware->setState($number, 'in_progress');
+                }
+            }
+        };
+
+        $this->poll();
+
+        self::assertSame($numbers, $this->queued());
+    }
+
+    /** "Jetzt drucken" in the backoffice prints a waiting order early, and it is done then. */
+    public function testPrintRequestForAWaitingOrder(): void
+    {
+        $this->shopware->add('10001', [self::FIELD => '2027-01-02T14:00:00+01:00']);
+        $this->tick();
+        self::assertSame([], $this->printed());
+        $this->shopware->setField('10001', 'shopbite_print_requested_at', '2027-01-02T12:00:00.000Z');
+        $this->tick(2);
+        self::assertSame(['10001'], $this->printed());
+        self::assertSame('in_progress', $this->shopware->state('10001'));
+
+        $this->clock->modify('2027-01-02 13:00:00');
+        $this->tick(2);
+        self::assertSame([], $this->printed(), 'not a second time at the due moment');
+    }
+
+    /** The request arrives between the two searches of a poll: only one of the two paths may print it. */
+    public function testPrintRequestDuringAPollPrintsOnce(): void
+    {
+        $this->shopware->add('10001', [self::FIELD => '2027-01-02T14:00:00+01:00']);
+        $searches = 0;
+        $this->shopware->before = function (RequestInterface $request) use (&$searches): void {
+            if ('/api/search/order' === $request->getUri() && 2 === ++$searches) {
+                $this->shopware->setField('10001', 'shopbite_print_requested_at', '2027-01-02T12:00:00.000Z');
+            }
+        };
+
+        $this->poll();
+        $this->poll();
+
+        self::assertSame(['10001'], $this->queued());
+    }
+
+    public function testPrintingAWaitingOrderByHand(): void
+    {
+        $this->shopware->add('10001', [self::FIELD => '2027-01-09T17:00:00+01:00']);
+
+        static::getContainer()->get(MessageBusInterface::class)->dispatch(new PrintOrderCommand('10001', true));
+        $this->work();
+
+        self::assertSame(['10001'], $this->printed());
+    }
+
+    public function testDryRunKeepsWaitingOrdersBack(): void
+    {
+        $this->startPrintService('dummy://');
+        $this->shopware->add('10001', [self::FIELD => '2027-01-09T17:00:00+01:00']);
+        $this->shopware->add('10002');
+
+        $this->tick(2);
+
+        self::assertCount(1, glob(self::RECEIPT_DIR.'*'));
+        self::assertCount(1, glob(self::RECEIPT_DIR.'10002_*'));
+        self::assertSame('open', $this->shopware->state('10002'));
+    }
+
+    /** Boots the container anew, as after a restart. Only the database is kept. */
+    private function startPrintService(string $printerDsn): void
+    {
+        $_SERVER['PRINTER_DSN'] = $_ENV['PRINTER_DSN'] = $printerDsn;
+        self::ensureKernelShutdown();
+        self::bootKernel();
+        $container = static::getContainer();
+        $container->set('clock', $this->clock);
+        $container->set('logger', $this->logger);
+        $container->set(Client::class, $this->shopware);
+        $this->queue = $container->get('messenger.transport.async');
+    }
+
+    /** A poll and the work it queued, as many times as asked, 10 seconds apart. */
+    private function tick(int $times = 1): void
+    {
+        for ($i = 0; $i < $times; ++$i) {
+            0 === $i || $this->clock->sleep(10);
+            $this->poll();
+            $this->work();
+        }
+    }
+
+    private function poll(): void
+    {
+        static::getContainer()->get(MessageBusInterface::class)->dispatch(new PrintOpenOrdersCommand(true));
+    }
+
+    private function failingPoll(): void
+    {
+        try {
+            $this->poll();
+        } catch (\Throwable $e) {
+            self::assertStringContainsString('Shopware down', $e->getMessage());
+
+            return;
+        }
+        self::fail('the poll was expected to fail');
+    }
+
+    /** Runs the print worker until nothing is due in the queue. */
+    private function work(): void
+    {
+        $container = static::getContainer();
+        $dispatcher = new EventDispatcher();
+        $dispatcher->addSubscriber($container->get('messenger.retry.send_failed_message_for_retry_listener'));
+        $dispatcher->addSubscriber($container->get('messenger.failure.release_deduplication_lock_on_failure_listener'));
+        $dispatcher->addListener(WorkerRunningEvent::class, static function (WorkerRunningEvent $event): void {
+            if ($event->isWorkerIdle()) {
+                $event->getWorker()->stop();
+            }
+        });
+        new Worker(['async' => $this->queue], $container->get(MessageBusInterface::class), $dispatcher, null, null, $this->clock)->run(['sleep' => 0]);
+    }
+
+    /** @return list<string> the order numbers of the jobs that wait in the queue */
+    private function queued(): array
+    {
+        return array_map(static fn ($envelope) => $envelope->getMessage()->orderNumber, $this->queue->get(10_000));
+    }
+
+    /** @return list<string> the order number of every receipt the printer got since the last call */
+    private function printed(): array
+    {
+        $numbers = [];
+        while ($connection = @stream_socket_accept($this->printer, 0)) {
+            preg_match('/Bestellnummer: (\w+)/', (string) stream_get_contents($connection), $m);
+            $numbers[] = $m[1] ?? 'unreadable receipt';
+            fclose($connection);
+        }
+
+        return $numbers;
+    }
+
+    /** @return list<array{level: string, message: string, context: array}> */
+    private function unreadableWarnings(): array
+    {
+        return array_values(array_filter(
+            $this->logger->recordsOfLevel('warning'),
+            static fn (array $record) => str_contains($record['message'], 'shopbite_print_at'),
+        ));
+    }
+
+    private function addWaitingOrders(int $count): void
+    {
+        for ($i = 0; $i < $count; ++$i) {
+            $this->shopware->add((string) (20000 + $i), [self::FIELD => '2027-01-09T17:00:00+01:00']);
+        }
+    }
+
+    private function switchPrinterOff(): void
+    {
+        if (null !== $this->printer) {
+            fclose($this->printer);
+            $this->printer = null;
+        }
+    }
+
+    private function cleanReceipts(): void
+    {
+        is_dir(self::RECEIPT_DIR) || mkdir(self::RECEIPT_DIR, 0777, true);
+        array_map('unlink', glob(self::RECEIPT_DIR.'*') ?: []);
+    }
+}

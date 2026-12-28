@@ -95,6 +95,7 @@ final class PrintOpenOrdersHandlerTest extends TestCase
         $this->orderRepository->method('findReprintRequests')->willReturn([
             new ReprintRequest('ORDER-001', '2026-10-11T12:00:00.000Z'), // open: printed by the normal path
             new ReprintRequest('ORDER-002', '2026-10-11T12:01:00.000Z'),
+            new ReprintRequest('ORDER-003', '2026-10-11T12:02:00.000Z', isOpen: true), // the next poll prints it
         ]);
 
         $dispatched = [];

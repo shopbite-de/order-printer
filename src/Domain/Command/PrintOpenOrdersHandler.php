@@ -40,18 +40,21 @@ final readonly class PrintOpenOrdersHandler
 
     public function __invoke(PrintOpenOrdersCommand $command): void
     {
-        $openNumbers = $this->orderRepository->findNewNumbers();
-        foreach ($openNumbers as $orderNumber) {
+        $openNumbers = [];
+        foreach ($this->orderRepository->findNewNumbers() as $orderNumber) {
+            $openNumbers[] = $orderNumber;
             $this->dispatch(
                 new PrintOrderCommand($orderNumber, $command->markInProgress),
                 new DeduplicateStamp(self::deduplicationKey($orderNumber), self::DEDUPLICATION_TTL),
             );
         }
 
-        // "Jetzt drucken" from the backoffice. An open order is printed by the loop above anyway;
-        // the key contains the request time, so each request prints exactly once.
+        // "Jetzt drucken" from the backoffice. An open order is printed by the loop above anyway, one
+        // that waits for its print time too (the request makes it due), at the latest by the next
+        // poll: with a second key it could print twice. The key contains the request time, so each
+        // request prints exactly once.
         foreach ($this->orderRepository->findReprintRequests() as $request) {
-            if (\in_array($request->orderNumber, $openNumbers, true)) {
+            if ($request->isOpen || \in_array($request->orderNumber, $openNumbers, true)) {
                 continue;
             }
             $this->dispatch(

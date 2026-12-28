@@ -34,13 +34,16 @@ final readonly class FindReprintRequestsRequest implements RequestInterface
     {
         return [
             'limit' => 50,
-            'includes' => ['order' => ['orderNumber', 'customFields']],
+            'includes' => ['order' => ['orderNumber', 'customFields', 'stateMachineState'], 'state_machine_state' => ['technicalName']],
             'filter' => [
                 [
                     'type' => 'range',
                     'field' => 'customFields.shopbite_print_requested_at',
                     'parameters' => ['gte' => $this->since->format(\DateTimeInterface::ATOM)],
                 ],
+            ],
+            'associations' => [
+                'stateMachineState' => [],
             ],
         ];
     }

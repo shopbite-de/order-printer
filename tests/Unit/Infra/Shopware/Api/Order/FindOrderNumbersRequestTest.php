@@ -35,7 +35,7 @@ final class FindOrderNumbersRequestTest extends TestCase
         $this->assertArrayHasKey('filter', $body);
         $this->assertArrayHasKey('associations', $body);
 
-        $this->assertEquals(['order' => ['orderNumber']], $body['includes']);
+        $this->assertEquals(['order' => ['orderNumber', 'autoIncrement', 'customFields']], $body['includes']);
         $this->assertCount(1, $body['filter']);
 
         $filter = $body['filter'][0];
@@ -44,6 +44,16 @@ final class FindOrderNumbersRequestTest extends TestCase
         $this->assertEquals($state->value, $filter['value']);
 
         $this->assertEquals(['stateMachineState' => []], $body['associations']);
+        $this->assertSame(50, $body['limit']);
+        $this->assertSame([['field' => 'autoIncrement', 'order' => 'ASC']], $body['sort']);
+    }
+
+    public function testTheNextPageContinuesAfterTheLastOrderSeen(): void
+    {
+        $filter = new FindOrderNumbersRequest(OrderStateEnum::OPEN, 4711)->getBody()['filter'];
+
+        $this->assertCount(2, $filter);
+        $this->assertSame(['type' => 'range', 'field' => 'autoIncrement', 'parameters' => ['gt' => 4711]], $filter[1]);
     }
 
     public static function orderStateProvider(): array

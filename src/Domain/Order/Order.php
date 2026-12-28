@@ -32,6 +32,8 @@ final readonly class Order
         public \DateTimeImmutable $createdAt,
         // pickup in the restaurant: the receipt has no delivery address
         public bool $isPickup,
+        // the moment the guest wants the food, only set for an order placed for a certain time
+        public ?\DateTimeImmutable $wishedAt = null,
     ) {
     }
 }

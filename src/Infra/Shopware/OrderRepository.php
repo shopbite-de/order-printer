@@ -5,9 +5,13 @@ declare(strict_types=1);
 namespace Veliu\OrderPrinter\Infra\Shopware;
 
 use Psr\Clock\ClockInterface;
+use Psr\Log\LoggerInterface;
+use Psr\Log\NullLogger;
+use Symfony\Component\Lock\LockFactory;
 use Veliu\OrderPrinter\Domain\Address\Address;
 use Veliu\OrderPrinter\Domain\Api\ClientInterface;
 use Veliu\OrderPrinter\Domain\Order\Exception\OrderNotFound;
+use Veliu\OrderPrinter\Domain\Order\OpenOrder;
 use Veliu\OrderPrinter\Domain\Order\Order;
 use Veliu\OrderPrinter\Domain\Order\OrderItem;
 use Veliu\OrderPrinter\Domain\Order\OrderRepositoryInterface;
@@ -29,9 +33,14 @@ final readonly class OrderRepository implements OrderRepositoryInterface
     /** "Jetzt drucken" requests older than this are ignored (a forgotten request never prints days later). */
     public const string REPRINT_WINDOW = 'PT24H';
 
+    /** An unreadable print time is logged once per order and value, not by every poll. */
+    private const float UNREADABLE_LOCK_TTL = 30 * 86400.0;
+
     public function __construct(
         private ClientInterface $client,
         private ClockInterface $clock,
+        private LoggerInterface $logger = new NullLogger(),
+        private ?LockFactory $lockFactory = null,
     ) {
     }
 
@@ -72,13 +81,45 @@ final readonly class OrderRepository implements OrderRepositoryInterface
     }
 
     #[\Override]
-    public function findNewNumbers(): array
+    public function findNewNumbers(): iterable
     {
-        $response = FindOrderNumbersResponse::fromResponse(
-            $this->client->request(new FindOrderNumbersRequest(state: OrderStateEnum::OPEN))
-        );
+        // All pages, so waiting orders cannot push a due one out of the search. Each page is handed on
+        // before the next one is fetched: a page that fails does not hold back the orders before it.
+        $after = null;
+        do {
+            $page = FindOrderNumbersResponse::fromResponse(
+                $this->client->request(new FindOrderNumbersRequest(OrderStateEnum::OPEN, $after))
+            );
+            foreach ($page->orders as $order) {
+                if ($order->isDue($this->clock->now())) {
+                    yield $order->number;
+                }
+                if ($order->hasUnreadablePrintAt()) {
+                    $this->warnOnce($order);
+                }
+            }
+            $after = $page->next;
+        } while (null !== $after);
+    }
 
-        return $response->orderNumbers;
+    /** Called after the order was handed on, and never throws: a log line must not cost a receipt. */
+    private function warnOnce(OpenOrder $order): void
+    {
+        try {
+            $value = mb_strimwidth((string) json_encode($order->printAt, \JSON_PARTIAL_OUTPUT_ON_ERROR), 0, 100, '...');
+            $first = $this->lockFactory?->createLock(
+                'unreadable-print-at-'.md5($order->number.$value),
+                self::UNREADABLE_LOCK_TTL,
+                autoRelease: false,
+            )->acquire() ?? true;
+            if ($first) {
+                $this->logger->warning('Order {orderNumber} is printed at once: shopbite_print_at cannot be read: {value}', [
+                    'orderNumber' => $order->number,
+                    'value' => $value,
+                ]);
+            }
+        } catch (\Throwable) {
+        }
     }
 
     public static function transform(OrderDelivery $orderDelivery): Order
@@ -109,6 +150,7 @@ final readonly class OrderRepository implements OrderRepositoryInterface
             $orderDelivery->shippingMethod->name,
             $orderDelivery->order->createdAt,
             $orderDelivery->shippingMethod->isPickup,
+            $orderDelivery->order->wishedAt,
         );
     }
 

@@ -8,6 +8,7 @@ use Psl\Type\TypeInterface;
 use Veliu\OrderPrinter\Domain\Api\ApiResponseInterface;
 use Veliu\OrderPrinter\Domain\Api\ResponseInterface;
 use Veliu\OrderPrinter\Domain\Order\ReprintRequest;
+use Veliu\OrderPrinter\Infra\Shopware\OrderStateEnum;
 
 use function Psl\Type\dict;
 use function Psl\Type\mixed;
@@ -43,21 +44,41 @@ final readonly class FindReprintRequestsResponse implements ResponseInterface
         $data = self::type()->coerce($array);
         $requests = [];
         foreach ($data['data'] as $order) {
-            $fields = $order['customFields'] ?? [];
-            $requested = self::time($fields['shopbite_print_requested_at'] ?? null);
-            if (null === $requested) {
+            $requestedAt = self::pendingRequest($order['customFields'] ?? []);
+            if (null === $requestedAt) {
                 continue;
             }
-            $printed = self::time($fields['shopbite_printed_at'] ?? null);
-            if (null !== $printed && $printed >= $requested) {
-                continue;
-            }
-            /** @var non-empty-string $requestedAt */
-            $requestedAt = $fields['shopbite_print_requested_at'];
-            $requests[] = new ReprintRequest($order['orderNumber'], $requestedAt);
+            $requests[] = new ReprintRequest(
+                $order['orderNumber'],
+                $requestedAt,
+                OrderStateEnum::OPEN->value === ($order['stateMachineState']['technicalName'] ?? null),
+            );
         }
 
         return new self($requests);
+    }
+
+    /**
+     * The time of a "Jetzt drucken" request that is newer than the last print.
+     *
+     * @param array<array-key, mixed> $customFields
+     *
+     * @psalm-return non-empty-string|null
+     */
+    public static function pendingRequest(array $customFields): ?string
+    {
+        $requested = self::time($customFields['shopbite_print_requested_at'] ?? null);
+        if (null === $requested) {
+            return null;
+        }
+        $printed = self::time($customFields['shopbite_printed_at'] ?? null);
+        if (null !== $printed && $printed >= $requested) {
+            return null;
+        }
+        /** @var non-empty-string $requestedAt */
+        $requestedAt = $customFields['shopbite_print_requested_at'];
+
+        return $requestedAt;
     }
 
     #[\Override]
@@ -67,6 +88,7 @@ final readonly class FindReprintRequestsResponse implements ResponseInterface
             'data' => vec(shape([
                 'orderNumber' => non_empty_string(),
                 'customFields' => optional(nullable(dict(string(), mixed()))),
+                'stateMachineState' => optional(nullable(dict(string(), mixed()))),
             ], allowUnknownFields: true)),
         ], allowUnknownFields: true);
     }

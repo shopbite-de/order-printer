@@ -27,6 +27,10 @@ final readonly class PrintProcessor implements PrintOrderProcessorInterface
     public const int MAX_FIELD = 100;
     public const int MAX_POSITION = 300;
 
+    /** The time zone of the shop. The printer has no setting for it. */
+    private const string TIME_ZONE = 'Europe/Berlin';
+    private const array WEEKDAYS = ['So', 'Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa'];
+
     /** @psalm-var non-empty-string */
     private string $fileDirectory;
     private ReceiptPositionGenerator $receiptPositionGenerator;
@@ -111,11 +115,19 @@ final readonly class PrintProcessor implements PrintOrderProcessorInterface
         $printer->setTextSize(2, 2);
         $printer->text(ReceiptText::line($order->shippingMethodName, self::MAX_FIELD)."\n");
         $printer->feed(1);
+        if (null !== $day = $this->otherDay($order)) {
+            $printer->setTextSize(1, 2);
+            $printer->setReverseColors(true);
+            $printer->text(sprintf(' VORBESTELLUNG %s ', $day));
+            $printer->setReverseColors(false);
+            $printer->text("\n");
+            $printer->feed(1);
+        }
         $printer->setJustification(Printer::JUSTIFY_LEFT);
         $printer->setTextSize(1, 2);
         $printer->text(sprintf("Bestellnummer: %s\n", ReceiptText::line($order->number, self::MAX_FIELD)));
         $printer->text(sprintf("Bestellzeitpunkt: %s\n", $order->createdAt
-            ->setTimezone(new \DateTimeZone('Europe/Berlin'))
+            ->setTimezone(new \DateTimeZone(self::TIME_ZONE))
             ->format('d.m.Y H:i:s')));
         if ($customerComment = ReceiptText::nullableText($order->customerComment)) {
             $printer->text(ReceiptText::text($customerComment, self::MAX_COMMENT)."\n");
@@ -123,6 +135,18 @@ final readonly class PrintProcessor implements PrintOrderProcessorInterface
         $printer->text($this->getDivider());
 
         return $printer;
+    }
+
+    /** Day and time the guest wants the food, e.g. "Sa 02.01. 18:30", when that is not the day of the order. */
+    private function otherDay(Order $order): ?string
+    {
+        $timeZone = new \DateTimeZone(self::TIME_ZONE);
+        $wishedAt = $order->wishedAt?->setTimezone($timeZone);
+        if (null === $wishedAt || $wishedAt->format('Y-m-d') === $order->createdAt->setTimezone($timeZone)->format('Y-m-d')) {
+            return null;
+        }
+
+        return self::WEEKDAYS[(int) $wishedAt->format('w')].' '.$wishedAt->format('d.m. H:i');
     }
 
     private function setAddress(Printer $printer, Address $address): Printer
