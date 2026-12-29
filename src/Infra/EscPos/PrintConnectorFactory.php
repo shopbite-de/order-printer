@@ -5,8 +5,6 @@ declare(strict_types=1);
 namespace Veliu\OrderPrinter\Infra\EscPos;
 
 use Mike42\Escpos\PrintConnectors\DummyPrintConnector;
-use Mike42\Escpos\PrintConnectors\FilePrintConnector;
-use Mike42\Escpos\PrintConnectors\NetworkPrintConnector;
 use Mike42\Escpos\PrintConnectors\PrintConnector;
 use Veliu\OrderPrinter\Domain\Service\PrinterUnreachable;
 
@@ -20,15 +18,23 @@ final readonly class PrintConnectorFactory
     public const int DEFAULT_PORT = PrinterDsn::DEFAULT_PORT;
     public const int DEFAULT_CONNECT_TIMEOUT = 5;
 
-    /** @psalm-param positive-int $connectTimeout connect timeout in seconds for tcp:// */
+    /**
+     * All in seconds and for tcp://, see CheckedNetworkPrintConnector.
+     *
+     * @psalm-param positive-int $connectTimeout
+     * @psalm-param positive-int $writeTimeout
+     */
     public function __construct(
         private int $connectTimeout = self::DEFAULT_CONNECT_TIMEOUT,
+        private int $writeTimeout = 60,
+        private float $patience = 1.0,
     ) {
     }
 
     /**
      * @throws \InvalidArgumentException when the DSN is malformed or uses an unsupported scheme
-     * @throws PrinterUnreachable        when a tcp:// host cannot be reached within the timeout
+     * @throws PrinterUnreachable        when a tcp:// host cannot be reached within the timeout. A connection that
+     *                                   breaks later is another failure: the connector throws a RuntimeException
      */
     public function create(string $dsn): PrintConnector
     {
@@ -39,11 +45,18 @@ final readonly class PrintConnectorFactory
         }
 
         if (PrinterScheme::File === $printer->scheme) {
-            return new FilePrintConnector($printer->path ?? throw new \LogicException('file:// DSN without path'));
+            return new CheckedFilePrintConnector($printer->path ?? throw new \LogicException('file:// DSN without path'), $dsn);
         }
 
         try {
-            return new NetworkPrintConnector($printer->host ?? throw new \LogicException('tcp:// DSN without host'), $printer->port, $this->connectTimeout);
+            return new CheckedNetworkPrintConnector(
+                $printer->host ?? throw new \LogicException('tcp:// DSN without host'),
+                $printer->port,
+                $dsn,
+                $this->connectTimeout,
+                $this->writeTimeout,
+                $this->patience,
+            );
         } catch (\Exception $e) {
             throw new PrinterUnreachable(sprintf('Cannot connect to printer "%s": %s', $dsn, $e->getMessage()), 0, $e);
         }

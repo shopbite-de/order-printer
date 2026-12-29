@@ -12,3 +12,10 @@ services:
 
     Veliu\OrderPrinter\Infra\EscPos\ReceiptArchive: ~
     Veliu\OrderPrinter\Domain\Receipt\ReceiptArchiveInterface: '@Veliu\OrderPrinter\Infra\EscPos\ReceiptArchive'
+
+when@test:
+    services:
+        # the printers of most tests live in the process of the test and never close: do not wait a second for each receipt
+        Veliu\OrderPrinter\Infra\EscPos\PrintConnectorFactory:
+            arguments:
+                $patience: 0.01

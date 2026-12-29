@@ -62,10 +62,11 @@ final readonly class PrintProcessor implements PrintOrderProcessorInterface
         $this->createReceiptDirectoryIfNotExists();
         $file = $this->fileDirectory.sprintf('%s_%s.txt', str_replace('/', '-', $order->number), $order->createdAt->format('Y-m-d_H-i-s'));
 
-        $connector = new MultiplePrintConnector(
-            $this->connectorFactory->create($this->printerDsn),
-            new FilePrintConnector($file),
-        );
+        // Connect first: no copy of a receipt that never had a printer. The copy comes first in the list, so it is
+        // closed when the printer throws. It keeps the unchecked connector of the library: a full disk must not
+        // make a printed receipt look like a failed one.
+        $printerConnector = $this->connectorFactory->create($this->printerDsn);
+        $connector = new MultiplePrintConnector(new FilePrintConnector($file), $printerConnector);
 
         $printer = new Printer($connector);
 

@@ -131,9 +131,17 @@ The printer connector comes from `Infra\EscPos\PrintConnectorFactory::create(PRI
 
 | DSN | Connector |
 | --- | --- |
-| `file://<path>` (e.g. `file:///dev/usb/lp0`, `file:///dev/null`, `file://php://memory`) | `FilePrintConnector` |
-| `tcp://<host>[:<port>]` (port defaults to 9100) | `NetworkPrintConnector`, 5 s connect timeout, unreachable host throws `RuntimeException` |
+| `file://<path>` (e.g. `file:///dev/usb/lp0`, `file:///dev/null`, `file://php://memory`) | `CheckedFilePrintConnector` |
+| `tcp://<host>[:<port>]` (port defaults to 9100) | `CheckedNetworkPrintConnector`, 5 s connect timeout, unreachable host throws `PrinterUnreachable` |
 | `dummy://` | `DummyPrintConnector`, output discarded |
+
+**A connection that breaks midway:** the connectors of the library ignore what `fwrite()` returns, so ours extend them and throw a `RuntimeException` ("The receipt was not sent completely to printer …") for a write that fails or takes only a part, and for a file that fails on closing. Never a `PrinterUnreachable`: that one is quiet for orders of a later day. Rules that are easy to break:
+
+- A failure must be certain, because it prints the receipt again, and for a printer that always behaves like that forever. So only a write that fails counts. An end of the stream while reading, a reset after the last byte and silence do not: healthy printers do all of that.
+- The network takes a whole receipt before a closed connection can answer with its reset. So `CheckedNetworkPrintConnector` holds back the last write (the cut) for a second. When the other side has closed its sending direction by then, the very last byte waits once more: a closed connection answers with a reset, a printer that only never sends does not.
+- After the last byte it closes its sending direction and reads for up to a second until the printer closes. Closing with unread answers makes the kernel drop what is still on its way (a printer that sends its status got torn receipts), and the gateway opens the device per connection, so it turns away a receipt that comes while the one before is not done.
+- The copy in `DATA_DIR` keeps the unchecked connector: a full disk must not turn a printed receipt into a failed one. After a break the copy is as torn as the receipt until the retry overwrites it.
+- `patience` is 0.01 s in the test environment (`config/services/escpos.yaml`), because most tests hold the printer in their own process. `BrokenConnectionTest` runs with the one of production.
 
 Anything else throws `InvalidArgumentException`. DSN parsing lives in `PrinterDsn::parse()` (`PrinterScheme` enum), shared with `PrinterChecker` (reachability without printing: TCP connect with 3 s timeout, `file_exists` + `is_writable` for files, `php://` wrappers skipped) and `TestReceiptPrinter` (the `printer:test` receipt: `SHOP_NAME` or the `SHOPWARE_HOST` domain, time in Europe/Berlin, `gethostname()`, DSN). The commands in `Adapter/Command/` map exceptions to exit code 1 with the message. There is deliberately no CUPS/`lp` path: the production container has no CUPS. `PrintProcessor` takes the factory as an optional constructor argument, so tests build it with a `dummy://` or `file://php://memory` DSN and no mocks.
 

@@ -17,8 +17,10 @@ use Symfony\Component\Messenger\Worker;
 use Veliu\OrderPrinter\Domain\Api\RequestInterface;
 use Veliu\OrderPrinter\Domain\Command\PrintOpenOrdersCommand;
 use Veliu\OrderPrinter\Domain\Command\PrintOrderCommand;
+use Veliu\OrderPrinter\Infra\EscPos\PrintConnectorFactory;
 use Veliu\OrderPrinter\Infra\Shopware\Api\Client;
 use Veliu\OrderPrinter\Infra\Symfony\Messenger\PrintOrderFailedListener;
+use Veliu\OrderPrinter\Tests\Support\FakePrinter;
 use Veliu\OrderPrinter\Tests\Support\FakeShopware;
 use Veliu\OrderPrinter\Tests\Support\SpyLogger;
 
@@ -165,6 +167,24 @@ final class PrinterOffBeforeTheServiceTest extends KernelTestCase
         $this->runFor(2100);
 
         self::assertSame(self::logOfAWindow(), $this->jobLog());
+    }
+
+    /** The printer is on: a connection that breaks midway leaves a torn receipt, and somebody has to know. */
+    public function testAConnectionThatBreaksLogsAsBefore(): void
+    {
+        $printer = new FakePrinter(['breaks'], $this->printerAddress);
+        static::getContainer()->set(PrintConnectorFactory::class, new PrintConnectorFactory(patience: 0.2));
+        $this->shopware->add(self::NUMBER, ['shopbite_print_at' => self::PRINT_AT, 'shopbite_wished_at' => self::WISHED_AT]);
+
+        try {
+            $this->runFor(2100);
+        } finally {
+            $printer->stop();
+        }
+
+        self::assertSame(self::logOfAWindow(), $this->jobLog());
+        self::assertStringContainsString('The receipt was not sent completely to printer', $this->logger->recordsOfLevel('error')[0]['context']['error']);
+        self::assertSame('open', $this->shopware->state(self::NUMBER));
     }
 
     /** Quiet or not, the same attempts at the same moments, the same failed jobs, and one receipt. */
