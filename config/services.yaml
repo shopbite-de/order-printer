@@ -24,6 +24,8 @@ services:
 
     # Logs retried / permanently failed print jobs with their order number
     Veliu\OrderPrinter\Infra\Symfony\Messenger\PrintOrderFailedListener: ~
+    # Messenger's own line about a job it gave up, quiet while the receipt can wait (used in Kernel::process())
+    Veliu\OrderPrinter\Infra\Symfony\Messenger\WaitingReceiptLogger: ~
 
     # MONITORING (docs/monitoring.md)
     Veliu\OrderPrinter\Infra\Monitoring\SendHeartbeatHandler: ~

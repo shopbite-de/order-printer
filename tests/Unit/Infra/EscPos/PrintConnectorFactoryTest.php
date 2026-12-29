@@ -10,6 +10,7 @@ use Mike42\Escpos\PrintConnectors\NetworkPrintConnector;
 use PHPUnit\Framework\Attributes\CoversClass;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
+use Veliu\OrderPrinter\Domain\Service\PrinterUnreachable;
 use Veliu\OrderPrinter\Infra\EscPos\PrintConnectorFactory;
 
 #[CoversClass(PrintConnectorFactory::class)]
@@ -72,12 +73,32 @@ final class PrintConnectorFactoryTest extends TestCase
 
         try {
             $factory->create('tcp://10.255.255.1:9100');
-            $this->fail('Expected a RuntimeException');
-        } catch (\RuntimeException $e) {
+            $this->fail('Expected a PrinterUnreachable');
+        } catch (PrinterUnreachable $e) {
             $this->assertStringContainsString('tcp://10.255.255.1:9100', $e->getMessage());
         }
 
         $this->assertLessThan(5.0, microtime(true) - $start);
+    }
+
+    /** The device of a USB printer is gone while the printer is off. */
+    public function testFileSchemeWithoutTheDeviceIsUnreachable(): void
+    {
+        $this->expectException(PrinterUnreachable::class);
+        $this->expectExceptionMessage('Cannot initialise FilePrintConnector.');
+
+        @new PrintConnectorFactory()->create('file:///no-such-directory/lp0');
+    }
+
+    public function testFileSchemeWithADeviceThatCannotBeOpenedIsAnotherFailure(): void
+    {
+        try {
+            @new PrintConnectorFactory()->create('file://'.sys_get_temp_dir());
+            $this->fail('Expected an exception');
+        } catch (\Exception $e) {
+            $this->assertNotInstanceOf(PrinterUnreachable::class, $e);
+            $this->assertSame('Cannot initialise FilePrintConnector.', $e->getMessage());
+        }
     }
 
     /** @return iterable<string, array{string}> */
