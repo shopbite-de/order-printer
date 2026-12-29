@@ -6,8 +6,10 @@ namespace Veliu\OrderPrinter\Infra\Shopware\ResponseObject;
 
 use Psl\Type\TypeInterface;
 use Veliu\OrderPrinter\Domain\Order\Moment;
+use Veliu\OrderPrinter\Domain\Order\OpenOrder;
 use Veliu\OrderPrinter\Domain\Receipt\ReceiptText;
 use Veliu\OrderPrinter\Infra\Shopware\Api\Order\FindReprintRequestsResponse;
+use Veliu\OrderPrinter\Infra\Shopware\OrderStateEnum;
 
 use function Psl\Type\array_key;
 use function Psl\Type\dict;
@@ -44,7 +46,8 @@ final readonly class Order
         public \DateTimeImmutable $createdAt,
         public ?\DateTimeImmutable $wishedAt = null,
         public ?string $printRequestedAt = null,
-        public ?\DateTimeImmutable $printAt = null,
+        /** custom field shopbite_print_at as Shopware returns it */
+        public mixed $printAt = null,
     ) {
     }
 
@@ -64,8 +67,21 @@ final readonly class Order
             new \DateTimeImmutable($data['createdAt']),
             Moment::parse($customFields['shopbite_wished_at'] ?? null),
             FindReprintRequestsResponse::pendingRequest($customFields),
-            Moment::parse($customFields['shopbite_print_at'] ?? null),
+            $customFields['shopbite_print_at'] ?? null,
         );
+    }
+
+    public function isOpen(): bool
+    {
+        return OrderStateEnum::OPEN === $this->stateMachineState->technicalName;
+    }
+
+    /** Open, but its receipt is not due yet, by the rule of the poll. */
+    public function isWaiting(\DateTimeImmutable $now): bool
+    {
+        $requestedAt = null === $this->printRequestedAt ? null : new \DateTimeImmutable($this->printRequestedAt);
+
+        return $this->isOpen() && !new OpenOrder($this->orderNumber, $this->printAt, $requestedAt)->isDue($now);
     }
 
     public static function arrayShape(): TypeInterface

@@ -53,7 +53,7 @@ class SnapshotReceiptTest extends TestCase
 
             $orderJson = json_decode(file_get_contents($orderJsonFile), true);
             $response = FindDeliveriesResponse::fromArray($orderJson);
-            $delivery = $response->first();
+            $delivery = $response->first(new \DateTimeImmutable());
             $this->assertNotNull($delivery, "No delivery found in $orderJsonFile");
 
             $order = OrderRepository::transform($delivery);

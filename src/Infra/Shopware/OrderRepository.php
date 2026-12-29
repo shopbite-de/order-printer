@@ -71,7 +71,7 @@ final readonly class OrderRepository implements OrderRepositoryInterface
             $this->client->request(new FindDeliveriesRequest(orderNumber: $number))
         );
 
-        if (!$delivery = $response->first($requestedAt)) {
+        if (!$delivery = $response->first($this->clock->now(), $requestedAt)) {
             throw new OrderNotFound($number);
         }
         if (1 < $count = $response->countOrders()) {

@@ -21,7 +21,7 @@ final class FindDeliveriesResponseTest extends TestCase
             self::delivery('closed', 'completed', -1, 'Discount'),
         ]]);
 
-        $delivery = $response->first();
+        $delivery = $response->first(new \DateTimeImmutable());
 
         self::assertSame('open', $delivery?->order->id);
         self::assertSame('New street', $delivery->shippingOrderAddress->street);
@@ -31,7 +31,7 @@ final class FindDeliveriesResponseTest extends TestCase
 
     public function testNoDelivery(): void
     {
-        self::assertNull(FindDeliveriesResponse::fromArray(['total' => 0, 'data' => []])->first());
+        self::assertNull(FindDeliveriesResponse::fromArray(['total' => 0, 'data' => []])->first(new \DateTimeImmutable()));
     }
 
     private static function delivery(string $id, string $state, int $costs, string $street): array
