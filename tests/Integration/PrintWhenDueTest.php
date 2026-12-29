@@ -494,6 +494,82 @@ final class PrintWhenDueTest extends KernelTestCase
         self::assertSame(['10001'], $this->printed());
     }
 
+    /** Nobody waits an hour for a receipt: the second press answers the first one too, whose job is still in the queue. */
+    #[DataProvider('afterThePrint')]
+    public function testKilledRequestThatWasPressedAgainPrintsOnce(string $gap): void
+    {
+        $this->shopware->add('10001', [self::REQUEST => '2027-01-02T12:00:00.000Z']);
+        $this->shopware->setState('10001', 'in_progress');
+        $killed = new PrintOrderCommand('10001', true, '2027-01-02T12:00:00.000Z');
+        $this->killWhilePrinting($killed);
+
+        $this->clock->modify('2027-01-02 12:01:00');
+        $this->shopware->setField('10001', self::REQUEST, 'clock behind' === $gap ? '2027-01-02T12:01:30.000Z' : '2027-01-02T12:01:00.000Z');
+        $this->openGap($gap);
+        $this->tick(2);
+        self::assertSame(['10001'], $this->printed());
+
+        $this->clock->modify('2027-01-02 13:00:00');
+        $this->ageLocks(3600);
+        static::getContainer()->get(MessageBusInterface::class)->dispatch($killed);
+        $this->work();
+        $this->tick(2);
+
+        self::assertSame([], $this->printed());
+    }
+
+    /** The job of the older request comes first, e.g. after a retry: its receipt answers both. */
+    #[DataProvider('afterThePrint')]
+    public function testOlderRequestPrintedWhileANewerOneIsPendingAnswersBoth(string $gap): void
+    {
+        $this->shopware->add('10001', [self::REQUEST => 'clock behind' === $gap ? '2027-01-02T12:00:30.000Z' : '2027-01-02T12:00:00.000Z']);
+        $this->shopware->setState('10001', 'in_progress');
+        $this->openGap($gap);
+
+        static::getContainer()->get(MessageBusInterface::class)->dispatch(new PrintOrderCommand('10001', true, '2027-01-02T11:59:00.000Z'));
+        $this->poll();
+        self::assertSame(['10001', '10001'], $this->queued());
+        $this->work();
+        $this->tick(2);
+
+        self::assertSame(['10001'], $this->printed());
+    }
+
+    /** @return iterable<string, array{string}> */
+    public static function afterThePrint(): iterable
+    {
+        yield 'print time stored' => ['none'];
+        yield 'poll before the print time is stored' => ['poll in between'];
+    }
+
+    /** The poll forgets a request after 24 hours, its job does not: only a print answers it. */
+    public function testRequestThatGrewOldInTheQueueStillPrints(): void
+    {
+        $this->shopware->add('10001', ['shopbite_printed_at' => '2027-01-02T11:00:00+00:00', self::REQUEST => '2027-01-02T12:00:00.000Z']);
+        $this->shopware->setState('10001', 'in_progress');
+        $this->poll();
+
+        $this->clock->modify('2027-01-03 13:00:00');
+        $this->tick(2);
+
+        self::assertSame(['10001'], $this->printed());
+    }
+
+    public function testRequestsOwnJobIsRetriedUntilThePrinterIsBack(): void
+    {
+        $this->shopware->add('10001', [self::REQUEST => '2027-01-02T12:00:00.000Z']);
+        $this->shopware->setState('10001', 'in_progress');
+        $this->switchPrinterOff();
+        $this->tick(3);
+
+        $this->printer = stream_socket_server($this->printerAddress);
+        $this->clock->sleep(60);
+        $this->tick(3);
+
+        self::assertSame(['10001'], $this->printed());
+        self::assertSame([true], $this->reprintFlags());
+    }
+
     public function testRequestStaysLockedLongAfterThePrint(): void
     {
         $this->shopware->add('10001', [self::REQUEST => '2027-01-02T12:00:00.000Z']);
@@ -637,7 +713,7 @@ final class PrintWhenDueTest extends KernelTestCase
                     $this->poll();
                 }
             },
-            'clock behind' => null,
+            'clock behind', 'none' => null,
         };
     }
 

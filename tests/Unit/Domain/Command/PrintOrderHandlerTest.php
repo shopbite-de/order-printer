@@ -53,7 +53,11 @@ final class PrintOrderHandlerTest extends TestCase
     public function testAReprintRequestPrintsOnlyOnce(): void
     {
         $handler = new PrintOrderHandler($this->orderRepository, $this->printOrderProcessor, $this->logger, new LockFactory(new InMemoryStore()));
-        $this->orderRepository->method('getByOrderNumber')->willReturn($this->createOrder('ORDER-123'));
+        $this->orderRepository->method('getByOrderNumber')->willReturn(
+            $this->createOrder('ORDER-123', '2026-10-11T12:00:00.000Z'),
+            $this->createOrder('ORDER-123', '2026-10-11T12:00:00.000Z'),
+            $this->createOrder('ORDER-123', '2026-10-11T12:05:00.000Z'),
+        );
         $this->printOrderProcessor->expects($this->exactly(2))->method('__invoke')->willReturnCallback(static fn () => true);
 
         $handler(new PrintOrderCommand('ORDER-123', true, '2026-10-11T12:00:00.000Z'));
@@ -65,10 +69,21 @@ final class PrintOrderHandlerTest extends TestCase
         self::assertSame('Reprint of order {orderNumber} already done.', $this->logger->records[1]['message']);
     }
 
+    /** The worker was killed, somebody asked again and got the receipt, then the queue hands out the old job. */
+    public function testARequestAnsweredInTheMeantimeIsDropped(): void
+    {
+        $this->orderRepository->method('getByOrderNumber')->willReturn($this->createOrder('ORDER-123'));
+        $this->printOrderProcessor->expects($this->never())->method('__invoke');
+
+        ($this->handler)(new PrintOrderCommand('ORDER-123', true, '2026-10-11T12:00:00.000Z'));
+
+        self::assertSame([['level' => 'info', 'message' => 'The print request of order {orderNumber} is no longer pending, nothing to do.', 'context' => ['orderNumber' => 'ORDER-123']]], $this->logger->records);
+    }
+
     public function testAFailedReprintMayBeRetried(): void
     {
         $handler = new PrintOrderHandler($this->orderRepository, $this->printOrderProcessor, $this->logger, new LockFactory(new InMemoryStore()));
-        $this->orderRepository->method('getByOrderNumber')->willReturn($this->createOrder('ORDER-123'));
+        $this->orderRepository->method('getByOrderNumber')->willReturn($this->createOrder('ORDER-123', '2026-10-11T12:00:00.000Z'));
         $calls = 0;
         $this->printOrderProcessor->method('__invoke')->willReturnCallback(static function () use (&$calls) {
             if (1 === ++$calls) {
@@ -151,7 +166,7 @@ final class PrintOrderHandlerTest extends TestCase
     {
         $store = new FailingLockStore();
         $store->broken = true;
-        $handler = $this->handlerWith($store, '2026-10-11T12:00:00.000Z');
+        $handler = $this->handlerWith($store);
         $this->printOrderProcessor->expects($this->once())->method('__invoke')->willReturnCallback(static fn () => true);
 
         $handler(new PrintOrderCommand('ORDER-123', true));
@@ -173,7 +188,7 @@ final class PrintOrderHandlerTest extends TestCase
         $handler(new PrintOrderCommand('ORDER-123', true, '2026-10-11T12:00:00.000Z'));
     }
 
-    private function handlerWith(FailingLockStore $store, ?string $printRequestedAt = null): PrintOrderHandler
+    private function handlerWith(FailingLockStore $store, string $printRequestedAt = '2026-10-11T12:00:00.000Z'): PrintOrderHandler
     {
         $this->orderRepository->method('getByOrderNumber')->willReturn($this->createOrder('ORDER-123', $printRequestedAt));
 
