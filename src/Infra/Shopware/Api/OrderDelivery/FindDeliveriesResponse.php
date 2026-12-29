@@ -7,6 +7,7 @@ namespace Veliu\OrderPrinter\Infra\Shopware\Api\OrderDelivery;
 use Psl\Type\TypeInterface;
 use Veliu\OrderPrinter\Domain\Api\ApiResponseInterface;
 use Veliu\OrderPrinter\Domain\Api\ResponseInterface;
+use Veliu\OrderPrinter\Domain\Order\Moment;
 use Veliu\OrderPrinter\Infra\Shopware\ResponseObject\CalculatedPrice;
 use Veliu\OrderPrinter\Infra\Shopware\ResponseObject\Order;
 use Veliu\OrderPrinter\Infra\Shopware\ResponseObject\OrderDelivery;
@@ -57,11 +58,12 @@ final readonly class FindDeliveriesResponse implements ResponseInterface
      * The delivery of the order. Shopware stores a discount on the shipping costs as a further delivery
      * with negative costs, so the costs of all deliveries of the order are added up.
      *
-     * @param string|null $requestedAt the print request the caller wants to answer
+     * @param string|null             $requestedAt the print request the caller wants to answer
+     * @param \DateTimeImmutable|null $queuedAt    when the poll queued the job, null for a print by hand
      */
-    public function first(\DateTimeImmutable $now, ?string $requestedAt = null): ?OrderDelivery
+    public function first(\DateTimeImmutable $now, ?string $requestedAt = null, ?\DateTimeImmutable $queuedAt = null): ?OrderDelivery
     {
-        $order = $this->order($now, $requestedAt);
+        $order = $this->order($now, $requestedAt, $queuedAt);
         if (null === $order) {
             return null;
         }
@@ -88,17 +90,23 @@ final readonly class FindDeliveriesResponse implements ResponseInterface
      * Shopware does not enforce unique order numbers. A request gets the order it was made for. Everything
      * else gets an open order, because its receipt is still missing; further ones follow once it is in
      * progress. Without an open one, a pending request tells which receipt is wanted. An order that waits
-     * for its print time is taken only when there is no other: the poll queues it when it is due.
+     * for its print time comes last, the one that is due first before the others. Only a job of the poll gets
+     * it before a closed one: it prints neither, and the waiting one is the reason to name in the log.
      */
-    private function order(\DateTimeImmutable $now, ?string $requestedAt): ?Order
+    private function order(\DateTimeImmutable $now, ?string $requestedAt, ?\DateTimeImmutable $queuedAt): ?Order
     {
         $orders = array_map(static fn (OrderDelivery $delivery) => $delivery->order, $this->deliveries);
-        $candidates = array_values(array_filter($orders, static fn (Order $order) => !$order->isWaiting($now))) ?: $orders;
-        $requested = array_find($candidates, static fn (Order $order) => null !== $order->printRequestedAt);
-        if (null !== $requestedAt) {
-            return array_find($orders, static fn (Order $order) => $requestedAt === $order->printRequestedAt) ?? $requested ?? $candidates[0] ?? null;
+        if (null !== $requestedAt && null !== $own = array_find($orders, static fn (Order $order) => $requestedAt === $order->printRequestedAt)) {
+            return $own;
         }
 
-        return array_find($candidates, static fn (Order $order) => $order->isOpen()) ?? $requested ?? $candidates[0] ?? null;
+        $waiting = array_values(array_filter($orders, static fn (Order $order) => $order->isWaiting($now, $queuedAt)));
+        usort($waiting, static fn (Order $a, Order $b) => Moment::parse($a->printAt) <=> Moment::parse($b->printAt));
+        $others = array_values(array_filter($orders, static fn (Order $order) => !$order->isWaiting($now, $queuedAt)));
+        $open = null === $requestedAt ? array_find($others, static fn (Order $order) => $order->isOpen()) : null;
+
+        return $open
+            ?? array_find($others, static fn (Order $order) => null !== $order->printRequestedAt)
+            ?? (null === $queuedAt ? $others[0] ?? $waiting[0] ?? null : $waiting[0] ?? $others[0] ?? null);
     }
 }

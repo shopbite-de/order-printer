@@ -28,6 +28,7 @@ Two custom fields of the order, both ISO 8601 with an offset (`2027-01-02T17:00:
 
 - An order without `shopbite_print_at`, or with an empty one, prints at once. So does one whose value cannot be read (no offset, no date); that leaves one warning in the log.
 - Only orders in state *open* are queued. An order that is cancelled, or set to *in progress* by hand, while it waits gets no receipt, also when its print job is already queued, for example while the printer is off. A pending "Jetzt drucken" still prints it, and so does `app:print-order --order-number=…`, in every state.
+- When the print time is moved to a later moment while the print job is already queued, the order prints at the new time, not when the printer is back.
 - To print a waiting order early, use `app:print-order --order-number=…` or "Jetzt drucken" in the backoffice. It moves to *in progress* and does not print again when it is due. With `--no-mark-in-progress` it stays *open* and prints again then.
 - The clock of the machine the service runs on decides when a receipt is due, so keep it synchronised (NTP).
 
@@ -115,7 +116,7 @@ Short printer outages (Pi reboot, restaurant WLAN, paper out) are expected, so a
 
 - **Retries with backoff.** A failed print job is retried 10 times: after 10 s, 20 s, 40 s, 80 s, 160 s and then every 5 minutes, about 30 minutes in total (`retry_strategy` in `config/packages/messenger.yaml`).
 - **The order stays *open* in Shopware** until the receipt was actually printed. Only a successful print marks it as *in progress*.
-- **No duplicates.** Every queued print job holds a Messenger deduplication lock for its order (stored in the same SQLite database), so the 10-second poll does not queue an order that is already queued or retrying. When the printer comes back, each order that is still *open*, or that "Jetzt drucken" asks for, is printed once; one that was cancelled or moved on meanwhile is not.
+- **No duplicates.** Every queued print job holds a Messenger deduplication lock for its order (stored in the same SQLite database), so the 10-second poll does not queue an order that is already queued or retrying. When the printer comes back, each order that is still *open* and due, or that "Jetzt drucken" asks for, is printed once; one that was cancelled or moved on meanwhile is not.
 - **Permanent failure.** After the last retry the job is moved to the `failed` transport, its lock is released and an `error` log line with the order number is written, e.g. `Printing order 10556 failed permanently after 11 attempt(s): Cannot connect to printer "tcp://…"`. As long as the order is still *open* in Shopware the next poll queues it again and a new retry window starts, so nothing is lost as long as the printer comes back eventually.
 - **Orders Shopware does not know** fail immediately without retries.
 

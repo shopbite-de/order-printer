@@ -30,6 +30,9 @@ final class FakeShopware implements ClientInterface
     /** Leaves autoIncrement out of every answer, which no Shopware version does so far. */
     public bool $withoutAutoIncrement = false;
 
+    /** @var list<string> keys of orders without a delivery: the poll finds them, the search for their delivery does not */
+    public array $withoutDelivery = [];
+
     /**
      * @param array<string, mixed>|null $customFields
      * @param string|null               $key          names the order in every other method; needed when the number is taken
@@ -68,6 +71,11 @@ final class FakeShopware implements ClientInterface
     public function setState(string $key, string $state): void
     {
         $this->orders[$key]['stateMachineState']['technicalName'] = $state;
+    }
+
+    public function delete(string $key): void
+    {
+        unset($this->orders[$key]);
     }
 
     public function state(string $key): string
@@ -146,7 +154,7 @@ final class FakeShopware implements ClientInterface
     /** @return list<array<string, mixed>> */
     private function searchDeliveries(array $body): array
     {
-        $orders = array_filter($this->orders, static fn (array $order) => $order['orderNumber'] === $body['filter'][0]['value']);
+        $orders = array_filter($this->orders, fn (array $order, string|int $key) => $order['orderNumber'] === $body['filter'][0]['value'] && !\in_array((string) $key, $this->withoutDelivery, true), \ARRAY_FILTER_USE_BOTH);
 
         return array_values(array_map(static fn (array $order) => [
             'shippingMethod' => ['name' => 'Lieferung'],

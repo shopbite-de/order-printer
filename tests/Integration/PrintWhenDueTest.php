@@ -9,10 +9,12 @@ use PHPUnit\Framework\Attributes\DataProvider;
 use Symfony\Bundle\FrameworkBundle\Test\KernelTestCase;
 use Symfony\Component\Clock\MockClock;
 use Symfony\Component\EventDispatcher\EventDispatcher;
+use Symfony\Component\Lock\Key;
 use Symfony\Component\Lock\LockFactory;
 use Symfony\Component\Messenger\Envelope;
 use Symfony\Component\Messenger\Event\WorkerRunningEvent;
 use Symfony\Component\Messenger\MessageBusInterface;
+use Symfony\Component\Messenger\Stamp\DeduplicateStamp;
 use Symfony\Component\Messenger\Stamp\TransportMessageIdStamp;
 use Symfony\Component\Messenger\Transport\InMemory\InMemoryTransport;
 use Symfony\Component\Messenger\Transport\Serialization\PhpSerializer;
@@ -35,12 +37,19 @@ use Veliu\OrderPrinter\Tests\Support\SpyLogger;
  *
  * | Job of          | Order when the job runs            | Receipt                                              |
  * | --------------- | ---------------------------------- | ---------------------------------------------------- |
- * | poll            | open, also reopened or not due yet | yes                                                  |
+ * | poll            | open and due, also reopened        | yes                                                  |
+ * | poll            | open, not due (any more)           | no, a later poll queues it when it is due            |
  * | poll            | closed, no pending request         | no                                                   |
  * | poll            | closed, pending request            | yes, unless a print of that request ran or runs      |
  * | request         | any, request pending               | yes, unless a print of that request ran or runs      |
  * | request         | any, request answered              | no                                                   |
+ * | request         | another one that is not due        | no, a later poll queues it when it is due            |
  * | print by hand   | any                                | yes                                                  |
+ *
+ * Due is what is due for the poll. A request makes an order due for 24 hours, for a job counted back from the
+ * moment it was queued: the request that queued it does not run out while the job waits for the printer.
+ * When orders share the number, a job takes a due one before a closed one, and a print by hand takes the one
+ * that is due first when all of them wait.
  *
  * Events: printer off and back, process killed before or after the receipt, two jobs of one order in
  * either order, a poll that overlaps a running job, a failing or lost answer to "in progress".
@@ -784,15 +793,27 @@ final class PrintWhenDueTest extends KernelTestCase
         self::assertSame('in_progress', $this->shopware->state('10001'));
     }
 
-    public function testPrintTimeMovedBackAfterTheOrderWasQueuedStillPrints(): void
+    /** Nothing is lost by that: the poll finds the order again when it is due. */
+    public function testPrintTimeMovedBackAfterTheOrderWasQueuedPrintsAtTheNewTime(): void
     {
         $this->shopware->add('10001');
-        $this->poll();
-        $this->shopware->setField('10001', self::FIELD, '2027-01-09T17:00:00+01:00');
+        $this->switchPrinterOff();
+        $this->tick();
+        $this->shopware->setField('10001', self::FIELD, '2027-01-02T14:00:00+01:00');
+        $this->printer = stream_socket_server($this->printerAddress);
+        $this->passTime(60);
+        $this->tick(2);
 
-        $this->work();
+        self::assertSame([], $this->printed());
+        self::assertSame('open', $this->shopware->state('10001'));
+        self::assertSame([], $this->queued());
+        self::assertSame(1, $this->skippedJobs('not due yet'));
 
+        // the job gave its lock back
+        $this->clock->modify('2027-01-02 13:00:00');
+        $this->tick(3);
         self::assertSame(['10001'], $this->printed());
+        self::assertSame('in_progress', $this->shopware->state('10001'));
     }
 
     #[DataProvider('afterThePrint')]
@@ -1020,6 +1041,26 @@ final class PrintWhenDueTest extends KernelTestCase
         yield 'poll, cancelled' => ['poll', '10001', 'cancelled', []];
         yield 'request' => ['request', '10002', 'in_progress', ['10002']];
         yield 'by hand' => ['hand', '10003', 'completed', ['10003']];
+    }
+
+    #[DataProvider('jobsForAWaitingOrder')]
+    public function testJobQueuedByTheReleasedVersionForAnOrderThatWaitsNow(string $job, string $number, array $receipts): void
+    {
+        $this->shopware->add($number, [self::FIELD => '2027-01-09T17:00:00+01:00'] + ('request' === $job ? [self::REQUEST => '2026-12-29T07:46:17.000Z'] : []));
+
+        $this->queue->send(new PhpSerializer()->decode(['body' => self::jobOfTheReleasedVersion($job)]));
+        $this->work();
+
+        self::assertSame($receipts, $this->printed());
+        self::assertSame([], $this->queued());
+    }
+
+    /** @return iterable<string, array{string, string, list<string>}> */
+    public static function jobsForAWaitingOrder(): iterable
+    {
+        yield 'poll: comes when it is due' => ['poll', '10001', []];
+        yield 'request' => ['request', '10002', ['10002']];
+        yield 'by hand' => ['hand', '10003', ['10003']];
     }
 
     /**
@@ -1252,6 +1293,144 @@ final class PrintWhenDueTest extends KernelTestCase
         self::assertSame(['09:00', '10:00'], $this->printedTimes());
     }
 
+    /**
+     * The job was queued for an order that was due. When it runs, every order of the number waits, so it prints
+     * none of them: each one comes out when it is due.
+     */
+    #[DataProvider('ordersThatAllWait')]
+    public function testLeftoverJobPrintsNoneWhenEveryOrderOfItsNumberWaits(string $event, bool $otherFirst): void
+    {
+        $otherFirst && $this->addOrderOfOneNumber('other', 'open', '10:00', [self::FIELD => '2027-01-09T17:00:00+01:00']);
+        $this->addOrderOfOneNumber('queued', 'open', '09:00');
+        $otherFirst || $this->addOrderOfOneNumber('other', 'open', '10:00', [self::FIELD => '2027-01-09T17:00:00+01:00']);
+        $this->poll();
+        match ($event) {
+            'print time moved back' => $this->shopware->setField('queued', self::FIELD, '2027-01-08T17:00:00+01:00'),
+            'deleted' => $this->shopware->delete('queued'),
+            'without a delivery' => $this->shopware->withoutDelivery = ['queued'],
+        };
+
+        $this->tick(3);
+        self::assertSame([], $this->printedTimes());
+        self::assertSame('open', $this->shopware->state('other'));
+        self::assertGreaterThan(0, $this->skippedJobs('not due yet'));
+        self::assertSame(0, $this->skippedJobs());
+
+        $this->clock->modify('2027-01-08 16:00:00');
+        $this->tick(3);
+        self::assertSame('print time moved back' === $event ? ['09:00'] : [], $this->printedTimes());
+        $this->clock->modify('2027-01-09 16:00:00');
+        $this->tick(3);
+        self::assertSame(['10:00'], $this->printedTimes());
+        self::assertSame('in_progress', $this->shopware->state('other'));
+    }
+
+    /** @return iterable<string, array{string, bool}> */
+    public static function ordersThatAllWait(): iterable
+    {
+        foreach (['print time moved back', 'deleted', 'without a delivery'] as $event) {
+            yield $event.', Shopware returns the other one first' => [$event, true];
+            yield $event.', Shopware returns it first' => [$event, false];
+        }
+    }
+
+    #[DataProvider('whichOneFirst')]
+    public function testPrintTimeMovedBackNextToAClosedOrderIsLoggedAsThat(bool $closedFirst): void
+    {
+        $closedFirst && $this->addOrderOfOneNumber('closed', 'completed', '09:00');
+        $this->addOrderOfOneNumber('open', 'open', '10:00');
+        $closedFirst || $this->addOrderOfOneNumber('closed', 'completed', '09:00');
+        $this->poll();
+        $this->shopware->setField('open', self::FIELD, '2027-01-02T14:00:00+01:00');
+
+        $this->work();
+        self::assertSame([], $this->printedTimes());
+        self::assertSame(1, $this->skippedJobs('not due yet'));
+        self::assertSame(0, $this->skippedJobs());
+
+        $this->clock->modify('2027-01-02 13:00:00');
+        $this->tick(3);
+        self::assertSame(['10:00'], $this->printedTimes());
+    }
+
+    /** The poll forgets the request after 24 hours, but the job it queued before that still answers it. */
+    #[DataProvider('requestsThatRunOut')]
+    public function testRequestThatRunsOutWhileItsJobWaitsStillPrintsItsOrder(?string $otherState, bool $otherFirst, int $seconds): void
+    {
+        $other = fn () => $this->addOrderOfOneNumber('other', (string) $otherState, '09:00', [self::FIELD => '2027-01-08T17:00:00+01:00']);
+        null !== $otherState && $otherFirst && $other();
+        $this->addOrderOfOneNumber('requested', 'open', '10:00', [self::FIELD => '2027-01-09T17:00:00+01:00', self::REQUEST => '2027-01-02T12:00:00.000Z']);
+        null !== $otherState && !$otherFirst && $other();
+        $this->clock->modify('2027-01-03 11:59:50');
+        $this->switchPrinterOff();
+        $this->tick();
+
+        $this->printer = stream_socket_server($this->printerAddress);
+        $this->passTime($seconds);
+        $this->tick(3);
+
+        self::assertSame(['10:00'], $this->printedTimes());
+        self::assertSame('in_progress', $this->shopware->state('requested'));
+        null === $otherState || self::assertSame($otherState, $this->shopware->state('other'));
+    }
+
+    /** @return iterable<string, array{string|null, bool, int}> */
+    public static function requestsThatRunOut(): iterable
+    {
+        foreach (['after a minute' => 60, 'service off for two days' => 2 * 86400] as $time => $seconds) {
+            yield $time.', alone' => [null, false, $seconds];
+            foreach (['open' => 'other one waits', 'cancelled' => 'other one closed'] as $state => $name) {
+                yield $time.', '.$name.', returned first' => [$state, true, $seconds];
+                yield $time.', '.$name.', returned last' => [$state, false, $seconds];
+            }
+        }
+    }
+
+    /** The job of a request may not print a waiting order in place of its own, which is gone. */
+    #[DataProvider('forgottenRequests')]
+    public function testJobOfARequestWhoseOrderIsGoneDoesNotPrintAWaitingOne(array $fields): void
+    {
+        $this->addOrderOfOneNumber('gone', 'completed', '09:00', [self::REQUEST => '2027-01-02T11:59:00.000Z']);
+        $this->addOrderOfOneNumber('waiting', 'open', '10:00', [self::FIELD => '2027-01-09T17:00:00+01:00', ...$fields]);
+        $this->poll();
+        $this->shopware->delete('gone');
+
+        $this->tick(2);
+
+        self::assertSame([], $this->printedTimes());
+        self::assertSame('open', $this->shopware->state('waiting'));
+    }
+
+    /** @return iterable<string, array{array<string, mixed>}> */
+    public static function forgottenRequests(): iterable
+    {
+        yield 'never requested' => [[]];
+        yield 'request the poll has forgotten' => [[self::REQUEST => '2027-01-01T11:00:00.000Z']];
+    }
+
+    #[DataProvider('whichWaitingOneFirst')]
+    public function testPrintingByHandTakesTheWaitingOrderThatIsDueFirst(bool $laterFirst): void
+    {
+        // the text order of the two is the other way round
+        $later = fn () => $this->addOrderOfOneNumber('later', 'open', '10:00', [self::FIELD => '2027-01-09T00:30:00+01:00', self::REQUEST => '2027-01-01T11:00:00.000Z']);
+        $laterFirst && $later();
+        $this->addOrderOfOneNumber('sooner', 'open', '09:00', [self::FIELD => '2027-01-09T01:00:00+02:00']);
+        $laterFirst || $later();
+
+        static::getContainer()->get(MessageBusInterface::class)->dispatch(new PrintOrderCommand('10001', true));
+        $this->work();
+
+        self::assertSame(['09:00'], $this->printedTimes());
+        self::assertSame('open', $this->shopware->state('later'));
+    }
+
+    /** @return iterable<string, array{bool}> */
+    public static function whichWaitingOneFirst(): iterable
+    {
+        yield 'Shopware returns the later one first' => [true];
+        yield 'Shopware returns the sooner one first' => [false];
+    }
+
     #[DataProvider('byHand')]
     public function testPrintingByHandANumberOfTwoOrdersPrefersTheOpenOne(string $firstState, string $secondState, string $receipt): void
     {
@@ -1349,12 +1528,12 @@ final class PrintWhenDueTest extends KernelTestCase
         }
     }
 
-    /** How many jobs ended because their order is no longer open. */
-    private function skippedJobs(): int
+    /** How many jobs ended without a receipt for this reason. */
+    private function skippedJobs(string $reason = 'no longer open'): int
     {
         return \count(array_filter(
             $this->logger->recordsOfLevel('info'),
-            static fn (array $record) => str_contains($record['message'], 'no longer open') && '10001' === $record['context']['orderNumber'],
+            static fn (array $record) => str_contains($record['message'], $reason) && '10001' === $record['context']['orderNumber'],
         ));
     }
 
@@ -1362,6 +1541,18 @@ final class PrintWhenDueTest extends KernelTestCase
     private function ageLocks(int $seconds): void
     {
         static::getContainer()->get(Connection::class)->executeStatement('UPDATE lock_keys SET key_expiration = key_expiration - :seconds', ['seconds' => $seconds]);
+    }
+
+    /** Time passes for everything: the clock, the locks, and the waiting jobs, whose stamp knows when they were queued. */
+    private function passTime(int $seconds): void
+    {
+        $this->clock->sleep($seconds);
+        $this->ageLocks($seconds);
+        $end = new \ReflectionProperty(Key::class, 'expiringTime');
+        foreach ($this->queue->all() as $job) {
+            $key = $job->last(DeduplicateStamp::class)?->getKey();
+            null === $key || $end->setValue($key, $end->getValue($key) - $seconds);
+        }
     }
 
     /** Boots the container anew, as after a restart. Only the database is kept. */

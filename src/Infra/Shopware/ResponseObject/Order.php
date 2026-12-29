@@ -76,12 +76,12 @@ final readonly class Order
         return OrderStateEnum::OPEN === $this->stateMachineState->technicalName;
     }
 
-    /** Open, but its receipt is not due yet, by the rule of the poll. */
-    public function isWaiting(\DateTimeImmutable $now): bool
+    /** Open, but its receipt is not due yet, by the rule of the poll (OpenOrder::isDue()). */
+    public function isWaiting(\DateTimeImmutable $now, ?\DateTimeImmutable $queuedAt = null): bool
     {
         $requestedAt = null === $this->printRequestedAt ? null : new \DateTimeImmutable($this->printRequestedAt);
 
-        return $this->isOpen() && !new OpenOrder($this->orderNumber, $this->printAt, $requestedAt)->isDue($now);
+        return $this->isOpen() && !new OpenOrder($this->orderNumber, $this->printAt, $requestedAt)->isDue($now, $queuedAt);
     }
 
     public static function arrayShape(): TypeInterface
