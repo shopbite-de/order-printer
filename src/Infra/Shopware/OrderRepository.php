@@ -11,6 +11,7 @@ use Symfony\Component\Lock\LockFactory;
 use Veliu\OrderPrinter\Domain\Address\Address;
 use Veliu\OrderPrinter\Domain\Api\ClientInterface;
 use Veliu\OrderPrinter\Domain\Order\Exception\OrderNotFound;
+use Veliu\OrderPrinter\Domain\Order\Moment;
 use Veliu\OrderPrinter\Domain\Order\OpenOrder;
 use Veliu\OrderPrinter\Domain\Order\Order;
 use Veliu\OrderPrinter\Domain\Order\OrderItem;
@@ -170,6 +171,7 @@ final readonly class OrderRepository implements OrderRepositoryInterface
             $orderDelivery->order->wishedAt,
             $orderDelivery->order->printRequestedAt,
             $isWaiting,
+            Moment::parse($orderDelivery->order->printAt),
         );
     }
 

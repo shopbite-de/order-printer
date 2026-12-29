@@ -349,7 +349,7 @@ final class UnusualOrderReceiptTest extends TestCase
         $client->method('request')->willReturn(new ApiResponse(200, json_decode((string) json_encode($body, \JSON_INVALID_UTF8_SUBSTITUTE), true)));
         $repository = new OrderRepository($client, new MockClock('2026-01-01 12:00:00', 'UTC'));
 
-        (new PrintProcessor('file://php://memory', '/receipts/', $this->projectDir, $repository))(
+        (new PrintProcessor('file://php://memory', '/receipts/', $this->projectDir, $repository, new MockClock('2026-01-01 12:00:00', 'UTC')))(
             $repository->getByOrderNumber('10003'),
             false,
         );

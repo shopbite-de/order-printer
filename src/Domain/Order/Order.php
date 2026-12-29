@@ -39,6 +39,8 @@ final readonly class Order
         public ?string $printRequestedAt = null,
         // open, but its receipt is not due yet: the poll queues it when it is
         public bool $isWaiting = false,
+        // the moment the receipt is due, null when the order has none or one nobody can read
+        public ?\DateTimeImmutable $printAt = null,
     ) {
     }
 }
