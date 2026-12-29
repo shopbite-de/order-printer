@@ -51,6 +51,15 @@ final readonly class PrintOrderHandler
             throw new UnrecoverableMessageHandlingException($e->getMessage(), 0, $e);
         }
 
+        // The queue hands out the job of a killed worker again after an hour. Until then somebody may have
+        // asked again and got the receipt. Only a print answers a request, not its age: a job that was
+        // retried through a long printer outage still prints.
+        if (null !== $command->reprintRequestedAt && null === $order->printRequestedAt) {
+            $this->logger->info('The print request of order {orderNumber} is no longer pending, nothing to do.', ['orderNumber' => $command->orderNumber]);
+
+            return;
+        }
+
         // Every print answers a pending request, not only the job the request queued: the first print of
         // an open order takes the lock too. Otherwise the order is no longer open but its request still
         // looks pending until a newer print time is stored, and a poll in that gap would print it again.
