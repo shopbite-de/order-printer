@@ -136,11 +136,12 @@ final readonly class PrintOrderHandler
         }
 
         try {
-            // Throws when the printer is unreachable: the message is retried by Messenger and the
-            // order stays "open" in Shopware, because the processor marks it only after printing.
+            // Throws when the printer is unreachable or the connection breaks midway: the message is retried
+            // by Messenger and the order stays "open" in Shopware, because the processor marks it only after
+            // printing.
             $printed = ($this->printOrderProcessor)($order, $command->markInProgress);
         } catch (\Throwable $e) {
-            // nothing came out: the retry may print
+            // no whole receipt came out: the retry may print
             $this->release($reprintLock);
 
             // Retried all the same, only the log is quiet. By hand somebody waits for the receipt.
