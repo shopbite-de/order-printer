@@ -163,6 +163,8 @@ clean days.
 Learnings that went into the script and this document:
 
 - `socat` must run with `-u`; otherwise every print logs `read(...): Bad file descriptor`.
+- `socat` must run without a short `-T`: the app holds the cut back for a second, and a gateway that hangs up on a
+  silent connection within 3 seconds gets the same receipt again and again.
 - Right after `tailscale up` the first connection to 9100 can time out for a few seconds while
   Tailscale still negotiates the path; retry before suspecting the firewall.
 - Inside the restaurant LAN the short hostname resolves to the LAN address (router DNS), which
