@@ -159,7 +159,9 @@ final readonly class PrintProcessor implements PrintOrderProcessorInterface
 
         $wishedAt = $order->wishedAt->setTimezone(new \DateTimeZone(self::TIME_ZONE));
         $lines = ['VORBESTELLUNG', self::WEEKDAYS[(int) $wishedAt->format('w')].' '.$wishedAt->format('d.m. H:i')];
-        // the day of the service: an order for 00:30 may belong to the evening before
+        // Usually the day of the service: an order for 00:30 may belong to the evening before. It is the day
+        // before the service when the kitchen has to start before midnight. Known limit: a receipt printed
+        // by hand on that day has no "NICHT HEUTE", also hours before the kitchen starts.
         if (self::day($this->clock->now()) < self::day($order->printAt ?? $order->wishedAt)) {
             array_unshift($lines, 'NICHT HEUTE');
         }

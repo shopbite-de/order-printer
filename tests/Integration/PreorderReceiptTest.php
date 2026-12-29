@@ -101,6 +101,9 @@ final class PreorderReceiptTest extends TestCase
         yield 'service past midnight, on its first day' => [...$night, '2027-01-01T00:00:00+01:00', false];
         yield 'service past midnight, after midnight' => [...$night, '2027-01-02T00:10:00+01:00', false];
 
+        // opens on Saturday at 00:00, the kitchen has to start on Friday: known limit, Friday counts as its day
+        yield 'kitchen starts the evening before, printed by hand that morning' => [$at('2027-01-01T23:00:00+01:00'), '2027-01-02T00:30:00+01:00', '2027-01-01T09:00:00+01:00', false];
+
         // 28 March 2027 has 23 hours, 31 October 2027 has 25
         $spring = [$at('2027-03-28T06:00:00+02:00'), '2027-03-28T18:30:00+02:00'];
         yield 'summer time begins, the last second before the day' => [...$spring, '2027-03-27T22:59:59+00:00', true];
