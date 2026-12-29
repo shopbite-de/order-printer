@@ -1386,6 +1386,31 @@ final class PrintWhenDueTest extends KernelTestCase
         }
     }
 
+    /** The request was young enough for the poll and runs out before the job has its answer. */
+    #[DataProvider('slowAnswers')]
+    public function testRequestThatRunsOutWhileShopwareAnswersStillPrintsItsOrder(string $hook, int $seconds): void
+    {
+        $this->shopware->add('10001', [self::FIELD => '2027-01-09T17:00:00+01:00', self::REQUEST => '2027-01-02T12:00:00.000Z']);
+        $this->clock->modify('2027-01-03 11:59:59');
+        $this->shopware->{$hook} = function (RequestInterface $request) use ($seconds): void {
+            '/api/search/order-delivery' !== $request->getUri() || $this->clock->sleep($seconds);
+        };
+
+        $this->tick(2);
+
+        self::assertSame(['10001'], $this->printed());
+        self::assertSame('in_progress', $this->shopware->state('10001'));
+    }
+
+    /** @return iterable<string, array{string, int}> */
+    public static function slowAnswers(): iterable
+    {
+        foreach (['before', 'after'] as $hook) {
+            yield '8 seconds '.$hook.' Shopware reads the order' => [$hook, 8];
+            yield '2 minutes '.$hook.' Shopware reads the order' => [$hook, 120];
+        }
+    }
+
     /** The job of a request may not print a waiting order in place of its own, which is gone. */
     #[DataProvider('forgottenRequests')]
     public function testJobOfARequestWhoseOrderIsGoneDoesNotPrintAWaitingOne(array $fields): void

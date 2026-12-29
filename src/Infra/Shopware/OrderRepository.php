@@ -34,6 +34,9 @@ final readonly class OrderRepository implements OrderRepositoryInterface
     /** An unreadable print time is logged once per order and value, not by every poll. */
     private const float UNREADABLE_LOCK_TTL = 30 * 86400.0;
 
+    /** Seconds the poll may need from finding an order due to the lock that tells when it was queued. */
+    private const int QUEUING_GRACE = 60;
+
     public function __construct(
         private ClientInterface $client,
         private ClockInterface $clock,
@@ -67,12 +70,13 @@ final readonly class OrderRepository implements OrderRepositoryInterface
     #[\Override]
     public function getByOrderNumber(string $number, ?string $requestedAt = null, ?float $queuedFor = null): Order
     {
+        // before the request: $queuedFor ends here, and Shopware may take its time to answer
+        $queuedAt = null === $queuedFor ? null : $this->clock->now()->sub(new \DateInterval('PT'.(max(0, (int) ceil($queuedFor)) + self::QUEUING_GRACE).'S'));
+
         $response = FindDeliveriesResponse::fromResponse(
             $this->client->request(new FindDeliveriesRequest(orderNumber: $number))
         );
-
         $now = $this->clock->now();
-        $queuedAt = null === $queuedFor ? null : $now->sub(new \DateInterval('PT'.max(0, (int) ceil($queuedFor)).'S'));
 
         if (!$delivery = $response->first($now, $requestedAt, $queuedAt)) {
             throw new OrderNotFound($number);

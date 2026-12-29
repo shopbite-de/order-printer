@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Tests\Veliu\OrderPrinter\Infra\Shopware;
 
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\MockObject\MockObject;
 use PHPUnit\Framework\TestCase;
 use Symfony\Component\Clock\MockClock;
@@ -62,6 +63,32 @@ class OrderRepositoryTest extends TestCase
         $this->client->expects($this->once())->method('request')->willReturn(new ApiResponse(200, ['total' => 1, 'data' => [$orderDelivery]]));
 
         $this->assertTrue($this->repository->getByOrderNumber('10001')->isPickup);
+    }
+
+    /**
+     * The clock stands at 12:00:00, the request is from the day before. It counts when it was at most 24 hours old
+     * a minute before the job was queued; a part of a second is rounded in its favour.
+     */
+    #[DataProvider('requestsOfAWaitingOrder')]
+    public function testARequestIsMeasuredFromTheMomentTheJobWasQueued(?float $queuedFor, string $requestedAt, bool $isWaiting): void
+    {
+        $orderDelivery = $this->createOrderDelivery('10001');
+        $orderDelivery['order']['stateMachineState'] = ['technicalName' => 'open'];
+        $orderDelivery['order']['customFields'] = ['shopbite_print_at' => '2026-10-20T17:00:00+02:00', 'shopbite_print_requested_at' => $requestedAt];
+        $this->client->expects($this->once())->method('request')->willReturn(new ApiResponse(200, ['total' => 1, 'data' => [$orderDelivery]]));
+
+        $this->assertSame($isWaiting, $this->repository->getByOrderNumber('10001', null, $queuedFor)->isWaiting);
+    }
+
+    public static function requestsOfAWaitingOrder(): iterable
+    {
+        yield 'by hand, 24 hours old' => [null, '2026-10-10T12:00:00.000Z', false];
+        yield 'by hand, older' => [null, '2026-10-10T11:59:59.999Z', true];
+        yield 'queued just now, within the minute' => [0.0, '2026-10-10T11:59:00.000Z', false];
+        yield 'queued just now, older' => [0.0, '2026-10-10T11:58:59.999Z', true];
+        yield 'queued 5.4 s ago, rounded up' => [5.4, '2026-10-10T11:58:54.300Z', false];
+        yield 'queued 5.4 s ago, older' => [5.4, '2026-10-10T11:58:53.999Z', true];
+        yield 'clock was set back since' => [-30.0, '2026-10-10T11:59:00.000Z', false];
     }
 
     public function testGetByOrderNumberThrowsExceptionWhenNotFound(): void
