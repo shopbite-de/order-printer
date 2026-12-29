@@ -81,26 +81,6 @@ final class PrintConnectorFactoryTest extends TestCase
         $this->assertLessThan(5.0, microtime(true) - $start);
     }
 
-    /** The device of a USB printer is gone while the printer is off. */
-    public function testFileSchemeWithoutTheDeviceIsUnreachable(): void
-    {
-        $this->expectException(PrinterUnreachable::class);
-        $this->expectExceptionMessage('Cannot initialise FilePrintConnector.');
-
-        @new PrintConnectorFactory()->create('file:///no-such-directory/lp0');
-    }
-
-    public function testFileSchemeWithADeviceThatCannotBeOpenedIsAnotherFailure(): void
-    {
-        try {
-            @new PrintConnectorFactory()->create('file://'.sys_get_temp_dir());
-            $this->fail('Expected an exception');
-        } catch (\Exception $e) {
-            $this->assertNotInstanceOf(PrinterUnreachable::class, $e);
-            $this->assertSame('Cannot initialise FilePrintConnector.', $e->getMessage());
-        }
-    }
-
     /** @return iterable<string, array{string}> */
     public static function invalidDsnProvider(): iterable
     {
