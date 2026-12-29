@@ -37,6 +37,8 @@ final readonly class Order
         public ?\DateTimeImmutable $wishedAt = null,
         // "Jetzt drucken" from the backoffice, not printed since; the time as Shopware returns it
         public ?string $printRequestedAt = null,
+        // open, but its receipt is not due yet: the poll queues it when it is
+        public bool $isWaiting = false,
     ) {
     }
 }

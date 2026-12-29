@@ -23,11 +23,15 @@ final readonly class OpenOrder
     ) {
     }
 
-    public function isDue(\DateTimeImmutable $now): bool
+    /**
+     * @param \DateTimeImmutable|null $queuedAt when the poll queued the job that asks. A request that was young enough
+     *                                          then does not run out while the job waits for the printer.
+     */
+    public function isDue(\DateTimeImmutable $now, ?\DateTimeImmutable $queuedAt = null): bool
     {
         $printAt = Moment::parse($this->printAt);
 
-        return null === $printAt || $printAt <= $now || $this->isRequested($now);
+        return null === $printAt || $printAt <= $now || $this->isRequested($queuedAt ?? $now);
     }
 
     private function isRequested(\DateTimeImmutable $now): bool

@@ -65,13 +65,16 @@ final readonly class OrderRepository implements OrderRepositoryInterface
     }
 
     #[\Override]
-    public function getByOrderNumber(string $number, ?string $requestedAt = null): Order
+    public function getByOrderNumber(string $number, ?string $requestedAt = null, ?float $queuedFor = null): Order
     {
         $response = FindDeliveriesResponse::fromResponse(
             $this->client->request(new FindDeliveriesRequest(orderNumber: $number))
         );
 
-        if (!$delivery = $response->first($this->clock->now(), $requestedAt)) {
+        $now = $this->clock->now();
+        $queuedAt = null === $queuedFor ? null : $now->sub(new \DateInterval('PT'.max(0, (int) ceil($queuedFor)).'S'));
+
+        if (!$delivery = $response->first($now, $requestedAt, $queuedAt)) {
             throw new OrderNotFound($number);
         }
         if (1 < $count = $response->countOrders()) {
@@ -82,7 +85,7 @@ final readonly class OrderRepository implements OrderRepositoryInterface
             ]);
         }
 
-        return self::transform($delivery);
+        return self::transform($delivery, $delivery->order->isWaiting($now, $queuedAt));
     }
 
     #[\Override]
@@ -132,7 +135,7 @@ final readonly class OrderRepository implements OrderRepositoryInterface
         }
     }
 
-    public static function transform(OrderDelivery $orderDelivery): Order
+    public static function transform(OrderDelivery $orderDelivery, bool $isWaiting = false): Order
     {
         $containerLineItems = array_values(array_filter($orderDelivery->order->lineItems, static fn (OrderLineItem $lineItem) => null === $lineItem->parentId));
 
@@ -162,6 +165,7 @@ final readonly class OrderRepository implements OrderRepositoryInterface
             $orderDelivery->shippingMethod->isPickup,
             $orderDelivery->order->wishedAt,
             $orderDelivery->order->printRequestedAt,
+            $isWaiting,
         );
     }
 

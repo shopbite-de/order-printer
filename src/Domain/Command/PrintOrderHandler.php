@@ -51,8 +51,15 @@ final readonly class PrintOrderHandler
      */
     public function __invoke(PrintOrderCommand $command, ?DeduplicateStamp $deduplicateStamp = null): void
     {
+        $queuedAsOpen = PrintOpenOrdersHandler::deduplicationKey($command->orderNumber) === (string) $deduplicateStamp?->getKey();
+        $queuedByPoll = $queuedAsOpen || null !== $command->reprintRequestedAt;
+
         try {
-            $order = $this->orderRepository->getByOrderNumber($command->orderNumber, $command->reprintRequestedAt);
+            $order = $this->orderRepository->getByOrderNumber(
+                $command->orderNumber,
+                $command->reprintRequestedAt,
+                $queuedByPoll ? self::queuedFor($deduplicateStamp) : null,
+            );
         } catch (OrderNotFound $e) {
             // Retrying cannot make the order appear; fail immediately.
             throw new UnrecoverableMessageHandlingException($e->getMessage(), 0, $e);
@@ -68,10 +75,18 @@ final readonly class PrintOrderHandler
             return;
         }
 
+        // Nothing about a waiting order is kept here, so nothing is lost: the poll queues it when it is due. The job
+        // was queued for another order of this number, or before the print time was moved back. Only the request
+        // that is made for this order prints it early; one the poll would still find makes it due anyway.
+        if ($queuedByPoll && $order->isWaiting && (null === $command->reprintRequestedAt || $command->reprintRequestedAt !== $order->printRequestedAt)) {
+            $this->logger->info('Order {orderNumber} is not due yet, nothing to do.', ['orderNumber' => $command->orderNumber]);
+
+            return;
+        }
+
         // The order may have been cancelled or moved on while its job waited for the printer. Then only a
         // pending request still asks for the receipt; this job may be the last one that can answer it,
         // because the poll forgets a request after 24 hours.
-        $queuedAsOpen = PrintOpenOrdersHandler::deduplicationKey($command->orderNumber) === (string) $deduplicateStamp?->getKey();
         $isClosed = $queuedAsOpen && !$order->isNew;
         if ($isClosed && null === $order->printRequestedAt) {
             $this->logger->info('Order {orderNumber} is no longer open, nothing to do.', ['orderNumber' => $command->orderNumber]);
@@ -134,6 +149,15 @@ final readonly class PrintOrderHandler
             'orderNumber' => $command->orderNumber,
             'reprint' => $onlyForRequest,
         ]);
+    }
+
+    /**
+     * Seconds since the poll queued the job, from the end of the lock it took then. Retries keep the stamp, and
+     * every released version writes it.
+     */
+    private static function queuedFor(?DeduplicateStamp $stamp): float
+    {
+        return ($stamp?->getTtl() ?? 0.0) - ($stamp?->getKey()->getRemainingLifetime() ?? 0.0);
     }
 
     /**

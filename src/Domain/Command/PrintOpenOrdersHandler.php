@@ -23,9 +23,9 @@ final readonly class PrintOpenOrdersHandler
      * DeduplicateMiddleware acquires a lock per order on dispatch and silently drops the
      * message while the lock is held, so a printer outage does not queue the same order every
      * 10 seconds. The lock is released after a successful print, when the job ends without
-     * one because the order is no longer open, or when Messenger gives up retrying
+     * one because the order is no longer open or not due yet, or when Messenger gives up retrying
      * (ReleaseDeduplicationLockOnFailureListener), so the next poll queues the order again as long
-     * as it is open, or as soon as it is open again.
+     * as it is open and due, or as soon as it is again.
      *
      * The TTL only matters when a worker dies mid-job. It must exceed the retry window of the
      * async transport (~30 min) plus the Doctrine transport redeliver timeout (1 h).
