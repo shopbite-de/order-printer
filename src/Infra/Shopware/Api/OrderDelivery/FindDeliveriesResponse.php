@@ -7,7 +7,6 @@ namespace Veliu\OrderPrinter\Infra\Shopware\Api\OrderDelivery;
 use Psl\Type\TypeInterface;
 use Veliu\OrderPrinter\Domain\Api\ApiResponseInterface;
 use Veliu\OrderPrinter\Domain\Api\ResponseInterface;
-use Veliu\OrderPrinter\Infra\Shopware\OrderStateEnum;
 use Veliu\OrderPrinter\Infra\Shopware\ResponseObject\CalculatedPrice;
 use Veliu\OrderPrinter\Infra\Shopware\ResponseObject\Order;
 use Veliu\OrderPrinter\Infra\Shopware\ResponseObject\OrderDelivery;
@@ -60,9 +59,9 @@ final readonly class FindDeliveriesResponse implements ResponseInterface
      *
      * @param string|null $requestedAt the print request the caller wants to answer
      */
-    public function first(?string $requestedAt = null): ?OrderDelivery
+    public function first(\DateTimeImmutable $now, ?string $requestedAt = null): ?OrderDelivery
     {
-        $order = $this->order($requestedAt);
+        $order = $this->order($now, $requestedAt);
         if (null === $order) {
             return null;
         }
@@ -87,22 +86,19 @@ final readonly class FindDeliveriesResponse implements ResponseInterface
 
     /**
      * Shopware does not enforce unique order numbers. A request gets the order it was made for. Everything
-     * else gets an open order, because its receipt is still missing: the one due first, the others follow
-     * once it is in progress. Without an open one, a pending request tells which receipt is wanted.
+     * else gets an open order, because its receipt is still missing; further ones follow once it is in
+     * progress. Without an open one, a pending request tells which receipt is wanted. An order that waits
+     * for its print time is taken only when there is no other: the poll queues it when it is due.
      */
-    private function order(?string $requestedAt): ?Order
+    private function order(\DateTimeImmutable $now, ?string $requestedAt): ?Order
     {
         $orders = array_map(static fn (OrderDelivery $delivery) => $delivery->order, $this->deliveries);
-        $requested = array_find($orders, static fn (Order $order) => null !== $order->printRequestedAt);
+        $candidates = array_values(array_filter($orders, static fn (Order $order) => !$order->isWaiting($now))) ?: $orders;
+        $requested = array_find($candidates, static fn (Order $order) => null !== $order->printRequestedAt);
         if (null !== $requestedAt) {
-            return array_find($orders, static fn (Order $order) => $requestedAt === $order->printRequestedAt) ?? $requested ?? $orders[0] ?? null;
+            return array_find($orders, static fn (Order $order) => $requestedAt === $order->printRequestedAt) ?? $requested ?? $candidates[0] ?? null;
         }
 
-        $open = array_values(array_filter($orders, static fn (Order $order) => OrderStateEnum::OPEN === $order->stateMachineState->technicalName));
-        // requested, or without a print time: due at once
-        $dueAt = static fn (Order $order): int => null !== $order->printRequestedAt ? 0 : $order->printAt?->getTimestamp() ?? 0;
-        usort($open, static fn (Order $a, Order $b) => $dueAt($a) <=> $dueAt($b));
-
-        return $open[0] ?? $requested ?? $orders[0] ?? null;
+        return array_find($candidates, static fn (Order $order) => $order->isOpen()) ?? $requested ?? $candidates[0] ?? null;
     }
 }

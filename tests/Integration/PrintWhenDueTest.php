@@ -1114,6 +1114,97 @@ final class PrintWhenDueTest extends KernelTestCase
         self::assertSame(['09:00'], $this->printedTimes());
     }
 
+    /**
+     * The job was queued for an order that is closed by the time it runs. Another order with its number
+     * waits for its own print time: that one must neither come out early nor get lost.
+     */
+    #[DataProvider('leftoverJobs')]
+    public function testLeftoverJobDoesNotPrintAWaitingOrderOfTheSameNumber(string $event, array $receipts): void
+    {
+        $this->addOrderOfOneNumber('waiting', 'open', '10:00', [self::FIELD => '2027-01-09T17:00:00+01:00']);
+        $this->addOrderOfOneNumber('due', 'open', '09:00');
+
+        switch ($event) {
+            case 'cancelled while the printer is off':
+                $this->switchPrinterOff();
+                $this->tick(2);
+                $this->shopware->setState('due', 'cancelled');
+                $this->printer = stream_socket_server($this->printerAddress);
+                $this->clock->sleep(60);
+                break;
+            case 'answer to "in progress" lost':
+                $this->shopware->after = function (RequestInterface $request): void {
+                    if (str_ends_with($request->getUri(), '/state/process')) {
+                        $this->shopware->after = null;
+                        throw new \RuntimeException('Shopware down');
+                    }
+                };
+                break;
+            case 'killed and moved on by hand':
+                $this->poll();
+                $killed = $this->takeJobs();
+                $this->killWhilePrinting(new PrintOrderCommand('10001', true));
+                $this->shopware->setState('due', 'in_progress');
+                $this->ageLocks(3600);
+                $this->handOutAgain($killed);
+                break;
+            case 'poll overlaps the running job':
+                $this->poll();
+                $this->shopware->after = function (RequestInterface $request): void {
+                    if ('/api/search/order' === $request->getUri()) {
+                        $this->shopware->after = null;
+                        $this->work();
+                    }
+                };
+                break;
+            case 'printed by hand':
+                $this->shopware->setState('due', 'completed');
+                static::getContainer()->get(MessageBusInterface::class)->dispatch(new PrintOrderCommand('10001', true));
+                break;
+        }
+        $this->tick(4);
+
+        self::assertSame($receipts, $this->printedTimes());
+        self::assertSame('open', $this->shopware->state('waiting'));
+
+        $this->clock->modify('2027-01-09 16:00:00');
+        $this->tick(3);
+        self::assertSame(['10:00'], $this->printedTimes(), 'when it is due');
+        self::assertSame('in_progress', $this->shopware->state('waiting'));
+    }
+
+    /** @return iterable<string, array{string, list<string>}> */
+    public static function leftoverJobs(): iterable
+    {
+        yield 'cancelled while the printer is off' => ['cancelled while the printer is off', []];
+        yield 'answer to "in progress" lost' => ['answer to "in progress" lost', ['09:00']];
+        yield 'killed and moved on by hand' => ['killed and moved on by hand', []];
+        yield 'poll overlaps the running job' => ['poll overlaps the running job', ['09:00']];
+        yield 'printed by hand' => ['printed by hand', ['09:00']];
+    }
+
+    /** The poll forgets a request after 24 hours, so it does not make the order due for a job either. */
+    #[DataProvider('statesOfTheOther')]
+    public function testForgottenRequestOfAWaitingOrderDoesNotPrintItInPlaceOfAnotherOne(string $state, array $receipts): void
+    {
+        $this->addOrderOfOneNumber('waiting', 'open', '10:00', [self::FIELD => '2027-01-09T17:00:00+01:00', self::REQUEST => '2027-01-01T11:00:00.000Z']);
+        $this->addOrderOfOneNumber('due', 'open', '09:00');
+        $this->poll();
+        $this->shopware->setState('due', $state);
+
+        $this->tick(3);
+
+        self::assertSame($receipts, $this->printedTimes());
+        self::assertSame('open', $this->shopware->state('waiting'));
+    }
+
+    /** @return iterable<string, array{string, list<string>}> */
+    public static function statesOfTheOther(): iterable
+    {
+        yield 'other one still open' => ['open', ['09:00']];
+        yield 'other one cancelled' => ['cancelled', []];
+    }
+
     public function testRequestForTheLaterOfTwoWaitingOrdersPrintsOnlyThatOne(): void
     {
         $this->addOrderOfOneNumber('earlier', 'open', '09:00', [self::FIELD => '2027-01-08T17:00:00+01:00']);

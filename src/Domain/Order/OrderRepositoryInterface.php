@@ -10,7 +10,8 @@ use Veliu\OrderPrinter\Domain\Order\Exception\OrderNotFound;
 interface OrderRepositoryInterface
 {
     /**
-     * When several orders share the number: the one with the given print request, else one in state "open".
+     * When several orders share the number: the one with the given print request, else one in state "open"
+     * whose receipt is due.
      *
      * @param string|null $requestedAt the print request ("Jetzt drucken") the caller wants to answer
      *
