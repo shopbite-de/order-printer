@@ -17,11 +17,13 @@ class SnapshotReceiptTest extends TestCase
     private const string DATA_DIR = 'var/tests/receipts/';
     private const string PRINTER_DSN = 'file://php://memory';
 
-    /** When the receipt is printed. Only the receipt of an order for another day depends on it. */
-    private const array PRINTED_AT = [
-        'receipt.txt' => '2027-01-02T17:00:00+01:00',
-        'receipt-printed-the-day-before.txt' => '2027-01-01T20:00:00+01:00',
-    ];
+    /** When receipt.txt is printed. Only the receipt of an order for another day depends on it. */
+    private const string PRINTED_AT = '2027-01-02T17:00:00+01:00';
+
+    /** The order for another day, and its receipt when it is printed too early. */
+    private const string PREORDER = '10700';
+    private const string PREORDER_EARLY_SNAPSHOT = 'receipt-printed-the-day-before.txt';
+    private const string PREORDER_EARLY = '2027-01-01T20:00:00+01:00';
 
     #[\Override]
     protected function setUp(): void
@@ -47,16 +49,12 @@ class SnapshotReceiptTest extends TestCase
 
     public function testSnapshots(): void
     {
-        $directories = glob(self::PROJECT_DIR.'tests/Snapshots/*', GLOB_ONLYDIR);
+        $snapshotsDir = self::PROJECT_DIR.'tests/Snapshots';
 
-        foreach ($directories as $dir) {
-            $this->assertFileExists($dir.'/receipt.txt');
-            foreach (self::PRINTED_AT as $snapshot => $printedAt) {
-                if (is_file($dir.'/'.$snapshot)) {
-                    $this->assertSnapshot($dir, $snapshot, new MockClock($printedAt));
-                }
-            }
+        foreach (glob($snapshotsDir.'/*', GLOB_ONLYDIR) as $dir) {
+            $this->assertSnapshot($dir, 'receipt.txt', new MockClock(self::PRINTED_AT));
         }
+        $this->assertSnapshot($snapshotsDir.'/'.self::PREORDER, self::PREORDER_EARLY_SNAPSHOT, new MockClock(self::PREORDER_EARLY));
     }
 
     private function assertSnapshot(string $dir, string $snapshot, MockClock $clock): void
@@ -66,6 +64,7 @@ class SnapshotReceiptTest extends TestCase
         $receiptTxtFile = $dir.'/'.$snapshot;
 
         $this->assertFileExists($orderJsonFile);
+        $this->assertFileExists($receiptTxtFile);
 
         $orderJson = json_decode(file_get_contents($orderJsonFile), true);
         $response = FindDeliveriesResponse::fromArray($orderJson);
