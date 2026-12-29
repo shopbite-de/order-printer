@@ -72,6 +72,8 @@ Vector takes `level` and `message` from these lines into the fields `level` and 
 | Level | Message | Meaning |
 | --- | --- | --- |
 | `notice` | `Order <n> printed.` | receipt printed, one per order |
+| `info` | `Order <n> is no longer open, nothing to do.` | the order was cancelled or moved on while its print job waited, so it got no receipt. Only written with `LOG_LEVEL=info` |
+| `warning` | `Order number <n> is used by <k> orders, taking the one with the id <id>.` | Shopware holds several orders with this number. Open ones print one after the other; check that every one of them has its receipt |
 | `warning` | `Printing order <n> failed (attempt <k>), will retry: …` | printer unreachable, Messenger retries (10 s up to 5 min) |
 | `warning` | `Order <n> is printed at once: shopbite_print_at cannot be read: …` | the print time of an order for a later day is broken, so its receipt came right away; logged once per order |
 | `warning` | `Order <n>… it may print twice…` | the lock of a "Jetzt drucken" request could not be taken or kept (database, or a print of more than 10 minutes); the receipt is out or on its way |
