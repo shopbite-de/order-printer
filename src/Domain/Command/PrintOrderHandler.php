@@ -52,7 +52,7 @@ final readonly class PrintOrderHandler
     public function __invoke(PrintOrderCommand $command, ?DeduplicateStamp $deduplicateStamp = null): void
     {
         try {
-            $order = $this->orderRepository->getByOrderNumber($command->orderNumber);
+            $order = $this->orderRepository->getByOrderNumber($command->orderNumber, $command->reprintRequestedAt);
         } catch (OrderNotFound $e) {
             // Retrying cannot make the order appear; fail immediately.
             throw new UnrecoverableMessageHandlingException($e->getMessage(), 0, $e);

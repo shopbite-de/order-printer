@@ -44,6 +44,7 @@ final readonly class Order
         public \DateTimeImmutable $createdAt,
         public ?\DateTimeImmutable $wishedAt = null,
         public ?string $printRequestedAt = null,
+        public ?\DateTimeImmutable $printAt = null,
     ) {
     }
 
@@ -63,6 +64,7 @@ final readonly class Order
             new \DateTimeImmutable($data['createdAt']),
             Moment::parse($customFields['shopbite_wished_at'] ?? null),
             FindReprintRequestsResponse::pendingRequest($customFields),
+            Moment::parse($customFields['shopbite_print_at'] ?? null),
         );
     }
 

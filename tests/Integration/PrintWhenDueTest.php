@@ -1057,6 +1057,136 @@ final class PrintWhenDueTest extends KernelTestCase
         return rtrim((string) file_get_contents(__DIR__.'/../Fixtures/queue-v1.3.0/'.$job.'.txt'));
     }
 
+    /** Shopware does not enforce unique order numbers, and a job knows its order by the number only. */
+    #[DataProvider('whichOneFirst')]
+    public function testOpenOrderThatSharesItsNumberWithAClosedOnePrintsOnce(bool $closedFirst): void
+    {
+        $closedFirst && $this->addOrderOfOneNumber('closed', 'completed', '09:00');
+        $this->addOrderOfOneNumber('open', 'open', '10:00');
+        $closedFirst || $this->addOrderOfOneNumber('closed', 'completed', '09:00');
+
+        $this->tick(3);
+
+        self::assertSame(['10:00'], $this->printedTimes());
+        self::assertSame('in_progress', $this->shopware->state('open'));
+        self::assertNotNull($this->shopware->field('open', 'shopbite_printed_at'));
+        self::assertSame('completed', $this->shopware->state('closed'));
+        self::assertNull($this->shopware->field('closed', 'shopbite_printed_at'));
+        $warnings = $this->logger->recordsOfLevel('warning');
+        self::assertCount(1, $warnings);
+        self::assertSame(['orderNumber' => '10001', 'count' => 2, 'id' => 'id-open'], $warnings[0]['context']);
+    }
+
+    /** @return iterable<string, array{bool}> */
+    public static function whichOneFirst(): iterable
+    {
+        yield 'Shopware returns the closed one first' => [true];
+        yield 'Shopware returns the open one first' => [false];
+    }
+
+    public function testTwoOpenOrdersOfOneNumberBothPrintOnce(): void
+    {
+        $this->addOrderOfOneNumber('a', 'open', '09:00');
+        $this->addOrderOfOneNumber('b', 'open', '10:00');
+        $this->switchPrinterOff();
+        $this->tick();
+
+        $this->printer = stream_socket_server($this->printerAddress);
+        $this->clock->sleep(60);
+        $this->tick(4);
+
+        self::assertSame(['09:00', '10:00'], $this->printedTimes());
+        self::assertSame('in_progress', $this->shopware->state('a'));
+        self::assertSame('in_progress', $this->shopware->state('b'));
+    }
+
+    public function testOrderForLaterIsNotPrintedInPlaceOfADueOneOfTheSameNumber(): void
+    {
+        $this->addOrderOfOneNumber('later', 'open', '09:00', [self::FIELD => '2027-01-09T17:00:00+01:00']);
+        $this->addOrderOfOneNumber('due', 'open', '10:00');
+
+        $this->tick(3);
+        self::assertSame(['10:00'], $this->printedTimes());
+        self::assertSame('open', $this->shopware->state('later'));
+
+        $this->clock->modify('2027-01-09 16:00:00');
+        $this->tick(3);
+        self::assertSame(['09:00'], $this->printedTimes());
+    }
+
+    /** @param array<string, mixed> $otherFields */
+    #[DataProvider('otherOrders')]
+    public function testRequestPrintsTheOrderItWasMadeFor(string $otherState, array $otherFields, array $receipts): void
+    {
+        $this->addOrderOfOneNumber('other', $otherState, '09:00', $otherFields);
+        $this->addOrderOfOneNumber('requested', 'completed', '10:00', [self::REQUEST => '2027-01-02T12:00:00.000Z']);
+
+        $this->tick(4);
+
+        self::assertEqualsCanonicalizing($receipts, $this->printedTimes());
+        self::assertSame('completed', $this->shopware->state('requested'));
+        self::assertNotNull($this->shopware->field('requested', 'shopbite_printed_at'));
+        self::assertSame(\count($receipts) > 1, null !== $this->shopware->field('other', 'shopbite_printed_at'));
+    }
+
+    /** @return iterable<string, array{string, array<string, mixed>, list<string>}> */
+    public static function otherOrders(): iterable
+    {
+        yield 'other one closed' => ['completed', [], ['10:00']];
+        yield 'other one open, for later' => ['open', [self::FIELD => '2027-01-09T17:00:00+01:00'], ['10:00']];
+        yield 'other one open and due' => ['open', [], ['09:00', '10:00']];
+        yield 'both requested' => ['cancelled', [self::REQUEST => '2027-01-02T11:59:00.000Z'], ['09:00', '10:00']];
+    }
+
+    /** The first request looks pending for good then, and must not stand in for the second one. */
+    public function testRequestsOfTwoOrdersWithOneNumberBothPrintWhenStoringThePrintTimeFails(): void
+    {
+        $this->addOrderOfOneNumber('a', 'completed', '09:00', [self::REQUEST => '2027-01-02T11:59:00.000Z']);
+        $this->addOrderOfOneNumber('b', 'completed', '10:00', [self::REQUEST => '2027-01-02T12:00:00.000Z']);
+        $this->openGap('storing fails');
+
+        $this->tick(4);
+
+        self::assertSame(['09:00', '10:00'], $this->printedTimes());
+    }
+
+    #[DataProvider('byHand')]
+    public function testPrintingByHandANumberOfTwoOrdersPrefersTheOpenOne(string $firstState, string $secondState, string $receipt): void
+    {
+        $this->addOrderOfOneNumber('first', $firstState, '09:00');
+        $this->addOrderOfOneNumber('second', $secondState, '10:00');
+
+        static::getContainer()->get(MessageBusInterface::class)->dispatch(new PrintOrderCommand('10001', true));
+        $this->work();
+
+        self::assertSame([$receipt], $this->printedTimes());
+        self::assertCount(1, $this->logger->recordsOfLevel('warning'));
+    }
+
+    /** @return iterable<string, array{string, string, string}> */
+    public static function byHand(): iterable
+    {
+        yield 'second one open' => ['completed', 'open', '10:00'];
+        yield 'both closed: as before' => ['completed', 'cancelled', '09:00'];
+    }
+
+    /**
+     * An order 10001 that is told apart from the others by the time it was placed.
+     *
+     * @param array<string, mixed> $customFields
+     */
+    private function addOrderOfOneNumber(string $key, string $state, string $time, array $customFields = []): void
+    {
+        $this->shopware->add('10001', $customFields, '2027-01-02T'.$time.':00.000+01:00', $key);
+        $this->shopware->setState($key, $state);
+    }
+
+    /** @return list<string> the time of the order on every receipt the printer got since the last call */
+    private function printedTimes(): array
+    {
+        return $this->printed('/Bestellzeitpunkt: \S+ (\d+:\d+)/');
+    }
+
     /** Why shopbite_printed_at is not, or not yet, newer than the request after a print. */
     private function openGap(string $gap): void
     {
@@ -1194,11 +1324,11 @@ final class PrintWhenDueTest extends KernelTestCase
     }
 
     /** @return list<string> the order number of every receipt the printer got since the last call */
-    private function printed(): array
+    private function printed(string $pattern = '/Bestellnummer: (\w+)/'): array
     {
         $numbers = [];
         while ($connection = @stream_socket_accept($this->printer, 0)) {
-            preg_match('/Bestellnummer: (\w+)/', (string) stream_get_contents($connection), $m);
+            preg_match($pattern, (string) stream_get_contents($connection), $m);
             $numbers[] = $m[1] ?? 'unreadable receipt';
             fclose($connection);
         }

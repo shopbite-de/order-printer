@@ -65,14 +65,21 @@ final readonly class OrderRepository implements OrderRepositoryInterface
     }
 
     #[\Override]
-    public function getByOrderNumber(string $number): Order
+    public function getByOrderNumber(string $number, ?string $requestedAt = null): Order
     {
         $response = FindDeliveriesResponse::fromResponse(
             $this->client->request(new FindDeliveriesRequest(orderNumber: $number))
         );
 
-        if (!$delivery = $response->first()) {
+        if (!$delivery = $response->first($requestedAt)) {
             throw new OrderNotFound($number);
+        }
+        if (1 < $count = $response->countOrders()) {
+            $this->logger->warning('Order number {orderNumber} is used by {count} orders, taking the one with the id {id}.', [
+                'orderNumber' => $number,
+                'count' => $count,
+                'id' => $delivery->order->id,
+            ]);
         }
 
         return self::transform($delivery);
