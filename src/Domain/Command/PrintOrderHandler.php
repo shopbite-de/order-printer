@@ -63,7 +63,9 @@ final readonly class PrintOrderHandler
         // Every print answers a pending request, not only the job the request queued: the first print of
         // an open order takes the lock too. Otherwise the order is no longer open but its request still
         // looks pending until a newer print time is stored, and a poll in that gap would print it again.
-        $requestedAt = $command->reprintRequestedAt ?? $order->printRequestedAt;
+        // The lock belongs to the request that is pending now, also when the job was queued by an older one:
+        // one receipt answers both.
+        $requestedAt = $order->printRequestedAt;
         $reprintLock = null;
         if (null !== $requestedAt && null !== $this->lockFactory) {
             $reprintLock = $this->lockFactory->createLock(

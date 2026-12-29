@@ -539,7 +539,9 @@ final class PrintWhenDueTest extends KernelTestCase
     public static function afterThePrint(): iterable
     {
         yield 'print time stored' => ['none'];
+        yield 'storing the print time fails' => ['storing fails'];
         yield 'poll before the print time is stored' => ['poll in between'];
+        yield 'clock of the printer 30 s behind' => ['clock behind'];
     }
 
     /** The poll forgets a request after 24 hours, its job does not: only a print answers it. */
