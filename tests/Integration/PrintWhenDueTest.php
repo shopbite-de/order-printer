@@ -714,6 +714,32 @@ final class PrintWhenDueTest extends KernelTestCase
         self::assertSame(['10001'], $this->printed());
     }
 
+    /** "Jetzt drucken" on the evening before; the receipt goes by the day it really prints, not by the one it was queued. */
+    #[DataProvider('eveningBefore')]
+    public function testReceiptOfAnotherDaySaysNotTodayByTheTimeItPrints(string $requestedAt, bool $isPrinterOff, string $expected): void
+    {
+        $this->shopware->add('10001', [self::FIELD => '2027-01-04T06:00:00+01:00', 'shopbite_wished_at' => '2027-01-04T18:30:00+01:00']);
+        $this->clock->modify($requestedAt);
+        $this->shopware->setField('10001', self::REQUEST, $this->clock->now()->format('Y-m-d\TH:i:s.v\Z'));
+        if ($isPrinterOff) {
+            $this->switchPrinterOff();
+            $this->tick();
+            $this->printer = stream_socket_server($this->printerAddress);
+            $this->clock->sleep(60);
+        }
+        $this->tick(2);
+
+        self::assertSame([$expected], $this->printed('/\x1DB\x01 {4,5}(NICHT HEUTE|VORBESTELLUNG) {4,5}\n/'));
+    }
+
+    /** @return iterable<string, array{string, bool, string}> requested at (UTC, an hour behind the shop), printer off, first line of the block */
+    public static function eveningBefore(): iterable
+    {
+        yield 'printed at once' => ['2027-01-03 22:59:30', false, 'NICHT HEUTE'];
+        yield 'retried, still the evening before' => ['2027-01-03 22:50:00', true, 'NICHT HEUTE'];
+        yield 'retried, printed after midnight' => ['2027-01-03 22:59:30', true, 'VORBESTELLUNG'];
+    }
+
     public function testDryRunKeepsWaitingOrdersBack(): void
     {
         $this->startPrintService('dummy://');

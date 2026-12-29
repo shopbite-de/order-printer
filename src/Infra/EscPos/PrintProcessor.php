@@ -7,6 +7,7 @@ namespace Veliu\OrderPrinter\Infra\EscPos;
 use Mike42\Escpos\PrintConnectors\FilePrintConnector;
 use Mike42\Escpos\PrintConnectors\MultiplePrintConnector;
 use Mike42\Escpos\Printer;
+use Psr\Clock\ClockInterface;
 use Psr\Log\LoggerInterface;
 use Psr\Log\NullLogger;
 use Symfony\Component\DependencyInjection\Attribute\Autowire;
@@ -29,6 +30,8 @@ final readonly class PrintProcessor implements PrintOrderProcessorInterface
 
     /** The time zone of the shop. The printer has no setting for it. */
     private const string TIME_ZONE = 'Europe/Berlin';
+    /** Characters in a line at double width: half of the 42 columns. */
+    private const int WIDE_COLUMNS = 21;
     private const array WEEKDAYS = ['So', 'Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa'];
 
     /** @psalm-var non-empty-string */
@@ -45,6 +48,7 @@ final readonly class PrintProcessor implements PrintOrderProcessorInterface
         #[Autowire(param: 'kernel.project_dir')]
         string $projectDir,
         private OrderRepositoryInterface $orderRepository,
+        private ClockInterface $clock,
         private PrintConnectorFactory $connectorFactory = new PrintConnectorFactory(),
         private LoggerInterface $logger = new NullLogger(),
     ) {
@@ -117,12 +121,13 @@ final readonly class PrintProcessor implements PrintOrderProcessorInterface
         $printer->setTextSize(2, 2);
         $printer->text(ReceiptText::line($order->shippingMethodName, self::MAX_FIELD)."\n");
         $printer->feed(1);
-        if (null !== $day = $this->otherDay($order)) {
-            $printer->setTextSize(1, 2);
+        if ([] !== $lines = $this->preorderLines($order)) {
+            // every line is filled up, so the block is as wide as the receipt and has straight edges
             $printer->setReverseColors(true);
-            $printer->text(sprintf(' VORBESTELLUNG %s ', $day));
+            $printer->text(implode("\n", array_map(static fn (string $line) => str_pad($line, self::WIDE_COLUMNS, ' ', \STR_PAD_BOTH), $lines)));
             $printer->setReverseColors(false);
             $printer->text("\n");
+            $printer->setTextSize(1, 2);
             $printer->feed(1);
         }
         $printer->setJustification(Printer::JUSTIFY_LEFT);
@@ -139,16 +144,33 @@ final readonly class PrintProcessor implements PrintOrderProcessorInterface
         return $printer;
     }
 
-    /** Day and time the guest wants the food, e.g. "Sa 02.01. 18:30", when that is not the day of the order. */
-    private function otherDay(Order $order): ?string
+    /**
+     * The block on the receipt of an order for another day than the one it was placed on, empty for every
+     * other order. "NICHT HEUTE" while the day its receipt is due has not come, by the clock at the moment
+     * of printing: a retried job may print on another day than it was queued.
+     *
+     * @return list<string> ASCII only, so the characters are the same in every code page
+     */
+    private function preorderLines(Order $order): array
     {
-        $timeZone = new \DateTimeZone(self::TIME_ZONE);
-        $wishedAt = $order->wishedAt?->setTimezone($timeZone);
-        if (null === $wishedAt || $wishedAt->format('Y-m-d') === $order->createdAt->setTimezone($timeZone)->format('Y-m-d')) {
-            return null;
+        if (null === $order->wishedAt || self::day($order->wishedAt) === self::day($order->createdAt)) {
+            return [];
         }
 
-        return self::WEEKDAYS[(int) $wishedAt->format('w')].' '.$wishedAt->format('d.m. H:i');
+        $wishedAt = $order->wishedAt->setTimezone(new \DateTimeZone(self::TIME_ZONE));
+        $lines = ['VORBESTELLUNG', self::WEEKDAYS[(int) $wishedAt->format('w')].' '.$wishedAt->format('d.m. H:i')];
+        // the day of the service: an order for 00:30 may belong to the evening before
+        if (self::day($this->clock->now()) < self::day($order->printAt ?? $order->wishedAt)) {
+            array_unshift($lines, 'NICHT HEUTE');
+        }
+
+        return $lines;
+    }
+
+    /** Calendar day in the shop, comparable as text. */
+    private static function day(\DateTimeImmutable $moment): string
+    {
+        return $moment->setTimezone(new \DateTimeZone(self::TIME_ZONE))->format('Y-m-d');
     }
 
     private function setAddress(Printer $printer, Address $address): Printer

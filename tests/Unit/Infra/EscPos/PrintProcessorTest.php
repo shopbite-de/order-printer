@@ -6,6 +6,7 @@ namespace Veliu\OrderPrinter\Tests\Infra\EscPos;
 
 use PHPUnit\Framework\MockObject\MockObject;
 use PHPUnit\Framework\TestCase;
+use Symfony\Component\Clock\MockClock;
 use Veliu\OrderPrinter\Domain\Address\Address;
 use Veliu\OrderPrinter\Domain\Order\Order;
 use Veliu\OrderPrinter\Domain\Order\OrderItem;
@@ -31,7 +32,8 @@ class PrintProcessorTest extends TestCase
             self::PRINTER_DSN,
             self::DATA_DIR,
             self::PROJECT_DIR,
-            $this->orderRepository
+            $this->orderRepository,
+            new MockClock(),
         );
 
         // Ensure test directories exist
@@ -96,7 +98,7 @@ class PrintProcessorTest extends TestCase
         $order = $this->createTestOrder(isNew: true);
         $this->orderRepository->expects($this->never())->method('markInProgress');
 
-        $dryRun = new PrintProcessor('dummy://', self::DATA_DIR, self::PROJECT_DIR, $this->orderRepository);
+        $dryRun = new PrintProcessor('dummy://', self::DATA_DIR, self::PROJECT_DIR, $this->orderRepository, new MockClock());
         $dryRun->__invoke($order, true);
 
         // The receipt copy is still archived.
@@ -114,7 +116,7 @@ class PrintProcessorTest extends TestCase
     {
         $this->orderRepository->method('markPrinted')->willThrowException(new \RuntimeException('Shopware down'));
         $logger = new \Veliu\OrderPrinter\Tests\Support\SpyLogger();
-        $processor = new PrintProcessor(self::PRINTER_DSN, self::DATA_DIR, self::PROJECT_DIR, $this->orderRepository, logger: $logger);
+        $processor = new PrintProcessor(self::PRINTER_DSN, self::DATA_DIR, self::PROJECT_DIR, $this->orderRepository, new MockClock(), logger: $logger);
 
         $processor->__invoke($this->createTestOrder(isNew: false), true);
 
@@ -125,7 +127,7 @@ class PrintProcessorTest extends TestCase
     {
         $this->orderRepository->expects($this->never())->method('markPrinted');
 
-        new PrintProcessor('dummy://', self::DATA_DIR, self::PROJECT_DIR, $this->orderRepository)->__invoke($this->createTestOrder(isNew: true), true);
+        new PrintProcessor('dummy://', self::DATA_DIR, self::PROJECT_DIR, $this->orderRepository, new MockClock())->__invoke($this->createTestOrder(isNew: true), true);
     }
 
     public function testInvokeDoesNotMarkOrderInProgressWhenOrderIsNotNew(): void
