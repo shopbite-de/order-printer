@@ -8,6 +8,7 @@ use PHPUnit\Framework\Attributes\CoversClass;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\MockObject\MockObject;
 use PHPUnit\Framework\TestCase;
+use Symfony\Component\Clock\MockClock;
 use Symfony\Component\Lock\Exception\LockAcquiringException;
 use Symfony\Component\Lock\LockFactory;
 use Symfony\Component\Lock\Store\InMemoryStore;
@@ -17,8 +18,10 @@ use Veliu\OrderPrinter\Domain\Address\Address;
 use Veliu\OrderPrinter\Domain\Command\PrintOrderCommand;
 use Veliu\OrderPrinter\Domain\Command\PrintOrderHandler;
 use Veliu\OrderPrinter\Domain\Order\Exception\OrderNotFound;
+use Veliu\OrderPrinter\Domain\Order\Exception\ReceiptCanWait;
 use Veliu\OrderPrinter\Domain\Order\Order;
 use Veliu\OrderPrinter\Domain\Order\OrderRepositoryInterface;
+use Veliu\OrderPrinter\Domain\Service\PrinterUnreachable;
 use Veliu\OrderPrinter\Domain\Service\PrintOrderProcessorInterface;
 use Veliu\OrderPrinter\Tests\Support\FailingLockStore;
 use Veliu\OrderPrinter\Tests\Support\SpyLogger;
@@ -261,6 +264,39 @@ final class PrintOrderHandlerTest extends TestCase
         self::assertSame([], $this->logger->records, 'a failed print must not count as printed');
     }
 
+    /** The order is for 18:30 on a later day and its receipt has been due since 06:00. */
+    #[DataProvider('failures')]
+    public function testOnlyAPrinterThatIsOffLetsTheReceiptWait(\Throwable $failure, string $now, ?DeduplicateStamp $stamp, bool $waits): void
+    {
+        $handler = new PrintOrderHandler($this->orderRepository, $this->printOrderProcessor, $this->logger, clock: new MockClock($now));
+        $this->orderRepository->method('getByOrderNumber')->willReturn($this->createOrder(
+            'ORDER-123',
+            printAt: new \DateTimeImmutable('2027-01-09T06:00:00+01:00'),
+            wishedAt: new \DateTimeImmutable('2027-01-09T18:30:00+01:00'),
+        ));
+        $this->printOrderProcessor->expects($this->once())->method('__invoke')->willThrowException($failure);
+
+        try {
+            $handler(new PrintOrderCommand('ORDER-123', true), $stamp);
+            self::fail('Messenger retries only what fails');
+        } catch (\Throwable $e) {
+            self::assertSame($waits, $e instanceof ReceiptCanWait);
+            self::assertSame($failure, $waits ? $e->getPrevious() : $e);
+            self::assertSame($failure->getMessage(), $e->getMessage());
+        }
+    }
+
+    /** @return iterable<string, array{\Throwable, string, DeduplicateStamp|null, bool}> */
+    public static function failures(): iterable
+    {
+        $poll = new DeduplicateStamp('print-order-ORDER-123');
+        yield 'printer off in the morning' => [new PrinterUnreachable('off'), '2027-01-09T06:30:00+01:00', $poll, true];
+        yield 'last quiet second' => [new PrinterUnreachable('off'), '2027-01-09T14:44:59+01:00', $poll, true];
+        yield '3:45 h before the wished time' => [new PrinterUnreachable('off'), '2027-01-09T14:45:00+01:00', $poll, false];
+        yield 'by hand' => [new PrinterUnreachable('off'), '2027-01-09T06:30:00+01:00', null, false];
+        yield 'paper out' => [new \RuntimeException('fwrite(): send of 512 bytes failed'), '2027-01-09T06:30:00+01:00', $poll, false];
+    }
+
     public function testUnknownOrderIsNotRetried(): void
     {
         $this->orderRepository->method('getByOrderNumber')->willThrowException(new OrderNotFound('MISSING'));
@@ -272,7 +308,7 @@ final class PrintOrderHandlerTest extends TestCase
         ($this->handler)(new PrintOrderCommand('MISSING', true));
     }
 
-    private function createOrder(string $number, ?string $printRequestedAt = null, bool $isNew = true): Order
+    private function createOrder(string $number, ?string $printRequestedAt = null, bool $isNew = true, ?\DateTimeImmutable $printAt = null, ?\DateTimeImmutable $wishedAt = null): Order
     {
         return new Order(
             'some-identifier',
@@ -286,7 +322,9 @@ final class PrintOrderHandlerTest extends TestCase
             'Lieferung',
             new \DateTimeImmutable('2025-07-31'),
             false,
-            ...(null === $printRequestedAt ? [] : ['printRequestedAt' => $printRequestedAt]),
+            wishedAt: $wishedAt,
+            printRequestedAt: $printRequestedAt,
+            printAt: $printAt,
         );
     }
 }

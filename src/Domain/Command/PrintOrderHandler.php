@@ -4,8 +4,10 @@ declare(strict_types=1);
 
 namespace Veliu\OrderPrinter\Domain\Command;
 
+use Psr\Clock\ClockInterface;
 use Psr\Log\LoggerInterface;
 use Psr\Log\NullLogger;
+use Symfony\Component\Clock\NativeClock;
 use Symfony\Component\Lock\Exception\ExceptionInterface as LockException;
 use Symfony\Component\Lock\LockFactory;
 use Symfony\Component\Lock\LockInterface;
@@ -13,7 +15,9 @@ use Symfony\Component\Messenger\Attribute\AsMessageHandler;
 use Symfony\Component\Messenger\Exception\UnrecoverableMessageHandlingException;
 use Symfony\Component\Messenger\Stamp\DeduplicateStamp;
 use Veliu\OrderPrinter\Domain\Order\Exception\OrderNotFound;
+use Veliu\OrderPrinter\Domain\Order\Exception\ReceiptCanWait;
 use Veliu\OrderPrinter\Domain\Order\OrderRepositoryInterface;
+use Veliu\OrderPrinter\Domain\Service\PrinterUnreachable;
 use Veliu\OrderPrinter\Domain\Service\PrintOrderProcessorInterface;
 
 /** @psalm-api */
@@ -40,6 +44,7 @@ final readonly class PrintOrderHandler
         private PrintOrderProcessorInterface $printOrderProcessor,
         private LoggerInterface $logger = new NullLogger(),
         private ?LockFactory $lockFactory = null,
+        private ClockInterface $clock = new NativeClock(),
     ) {
     }
 
@@ -137,6 +142,11 @@ final readonly class PrintOrderHandler
         } catch (\Throwable $e) {
             // nothing came out: the retry may print
             $this->release($reprintLock);
+
+            // Retried all the same, only the log is quiet. By hand somebody waits for the receipt.
+            if ($e instanceof PrinterUnreachable && $queuedAsOpen && $order->canWaitForPrinter($this->clock->now())) {
+                throw new ReceiptCanWait($e);
+            }
 
             throw $e;
         }

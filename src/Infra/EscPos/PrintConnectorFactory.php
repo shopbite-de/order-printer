@@ -8,6 +8,7 @@ use Mike42\Escpos\PrintConnectors\DummyPrintConnector;
 use Mike42\Escpos\PrintConnectors\FilePrintConnector;
 use Mike42\Escpos\PrintConnectors\NetworkPrintConnector;
 use Mike42\Escpos\PrintConnectors\PrintConnector;
+use Veliu\OrderPrinter\Domain\Service\PrinterUnreachable;
 
 /**
  * Builds the printer connector from a DSN, see PrinterDsn for the supported schemes.
@@ -27,7 +28,7 @@ final readonly class PrintConnectorFactory
 
     /**
      * @throws \InvalidArgumentException when the DSN is malformed or uses an unsupported scheme
-     * @throws \RuntimeException         when a tcp:// host cannot be reached within the timeout
+     * @throws PrinterUnreachable        when a tcp:// host cannot be reached within the timeout, or the device of file:// is missing
      */
     public function create(string $dsn): PrintConnector
     {
@@ -38,13 +39,19 @@ final readonly class PrintConnectorFactory
         }
 
         if (PrinterScheme::File === $printer->scheme) {
-            return new FilePrintConnector($printer->path ?? throw new \LogicException('file:// DSN without path'));
+            $path = $printer->path ?? throw new \LogicException('file:// DSN without path');
+            try {
+                return new FilePrintConnector($path);
+            } catch (\Exception $e) {
+                // the device of a USB printer is gone while it is off; one that exists has another problem
+                throw file_exists($path) ? $e : new PrinterUnreachable($e->getMessage(), 0, $e);
+            }
         }
 
         try {
             return new NetworkPrintConnector($printer->host ?? throw new \LogicException('tcp:// DSN without host'), $printer->port, $this->connectTimeout);
         } catch (\Exception $e) {
-            throw new \RuntimeException(sprintf('Cannot connect to printer "%s": %s', $dsn, $e->getMessage()), 0, $e);
+            throw new PrinterUnreachable(sprintf('Cannot connect to printer "%s": %s', $dsn, $e->getMessage()), 0, $e);
         }
     }
 }
