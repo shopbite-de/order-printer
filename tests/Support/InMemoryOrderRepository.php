@@ -25,7 +25,7 @@ final class InMemoryOrderRepository implements OrderRepositoryInterface
     }
 
     #[\Override]
-    public function getByOrderNumber(string $number): Order
+    public function getByOrderNumber(string $number, ?string $requestedAt = null): Order
     {
         if ($number !== $this->order->number) {
             throw new OrderNotFound($number);

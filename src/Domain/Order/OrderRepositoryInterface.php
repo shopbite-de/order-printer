@@ -10,11 +10,15 @@ use Veliu\OrderPrinter\Domain\Order\Exception\OrderNotFound;
 interface OrderRepositoryInterface
 {
     /**
+     * When several orders share the number: the one with the given print request, else one in state "open".
+     *
+     * @param string|null $requestedAt the print request ("Jetzt drucken") the caller wants to answer
+     *
      * @psalm-param non-empty-string $number
      *
      * @throws OrderNotFound
      */
-    public function getByOrderNumber(string $number): Order;
+    public function getByOrderNumber(string $number, ?string $requestedAt = null): Order;
 
     /**
      * Numbers of the orders in state "open" whose receipt is due, oldest first. An order that waits

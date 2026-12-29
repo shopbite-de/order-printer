@@ -18,7 +18,7 @@ final class FakeShopware implements ClientInterface
 {
     private const int MAX_LIMIT = 500;
 
-    /** @var array<string, array<string, mixed>> by order number */
+    /** @var array<string, array<string, mixed>> by key, which is the order number unless orders share one */
     private array $orders = [];
 
     /** @var (\Closure(RequestInterface): void)|null called before every request, may throw */
@@ -30,11 +30,15 @@ final class FakeShopware implements ClientInterface
     /** Leaves autoIncrement out of every answer, which no Shopware version does so far. */
     public bool $withoutAutoIncrement = false;
 
-    /** @param array<string, mixed>|null $customFields */
-    public function add(string $number, ?array $customFields = null, string $createdAt = '2027-01-01T11:00:00.000+00:00'): void
+    /**
+     * @param array<string, mixed>|null $customFields
+     * @param string|null               $key          names the order in every other method; needed when the number is taken
+     */
+    public function add(string $number, ?array $customFields = null, string $createdAt = '2027-01-01T11:00:00.000+00:00', ?string $key = null): void
     {
-        $this->orders[$number] = [
-            'id' => 'id-'.$number,
+        $key ??= $number;
+        $this->orders[$key] = [
+            'id' => 'id-'.$key,
             'autoIncrement' => \count($this->orders) + 1,
             'orderNumber' => $number,
             'amountTotal' => 12,
@@ -46,24 +50,29 @@ final class FakeShopware implements ClientInterface
         ];
     }
 
-    public function setField(string $number, string $field, mixed $value): void
+    public function setField(string $key, string $field, mixed $value): void
     {
-        $this->orders[$number]['customFields'][$field] = $value;
+        $this->orders[$key]['customFields'][$field] = $value;
     }
 
-    public function removeField(string $number, string $field): void
+    public function field(string $key, string $field): mixed
     {
-        unset($this->orders[$number]['customFields'][$field]);
+        return $this->orders[$key]['customFields'][$field] ?? null;
     }
 
-    public function setState(string $number, string $state): void
+    public function removeField(string $key, string $field): void
     {
-        $this->orders[$number]['stateMachineState']['technicalName'] = $state;
+        unset($this->orders[$key]['customFields'][$field]);
     }
 
-    public function state(string $number): string
+    public function setState(string $key, string $state): void
     {
-        return $this->orders[$number]['stateMachineState']['technicalName'];
+        $this->orders[$key]['stateMachineState']['technicalName'] = $state;
+    }
+
+    public function state(string $key): string
+    {
+        return $this->orders[$key]['stateMachineState']['technicalName'];
     }
 
     #[\Override]
@@ -137,14 +146,14 @@ final class FakeShopware implements ClientInterface
     /** @return list<array<string, mixed>> */
     private function searchDeliveries(array $body): array
     {
-        $order = $this->orders[$body['filter'][0]['value']] ?? null;
+        $orders = array_filter($this->orders, static fn (array $order) => $order['orderNumber'] === $body['filter'][0]['value']);
 
-        return null === $order ? [] : [[
+        return array_values(array_map(static fn (array $order) => [
             'shippingMethod' => ['name' => 'Lieferung'],
             'shippingCosts' => ['totalPrice' => 0],
             'shippingOrderAddress' => ['firstName' => 'Max', 'lastName' => 'Muster', 'street' => 'Hauptstr. 1', 'city' => 'Musterstadt', 'phoneNumber' => null, 'additionalAddressLine1' => null],
             'order' => self::project($order, $body, $body['associations']['order']['associations']),
-        ]];
+        ], $orders));
     }
 
     private static function matches(array $order, array $filter): bool
