@@ -28,7 +28,7 @@ final readonly class PrintConnectorFactory
 
     /**
      * @throws \InvalidArgumentException when the DSN is malformed or uses an unsupported scheme
-     * @throws PrinterUnreachable        when a tcp:// host cannot be reached within the timeout, or the device of file:// is missing
+     * @throws PrinterUnreachable        when a tcp:// host cannot be reached within the timeout
      */
     public function create(string $dsn): PrintConnector
     {
@@ -39,13 +39,7 @@ final readonly class PrintConnectorFactory
         }
 
         if (PrinterScheme::File === $printer->scheme) {
-            $path = $printer->path ?? throw new \LogicException('file:// DSN without path');
-            try {
-                return new FilePrintConnector($path);
-            } catch (\Exception $e) {
-                // the device of a USB printer is gone while it is off; one that exists has another problem
-                throw file_exists($path) ? $e : new PrinterUnreachable($e->getMessage(), 0, $e);
-            }
+            return new FilePrintConnector($printer->path ?? throw new \LogicException('file:// DSN without path'));
         }
 
         try {

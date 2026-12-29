@@ -57,8 +57,8 @@ final readonly class Order
     }
 
     /**
-     * Whether nobody needs the receipt yet, so a printer that is off is no fault. The receipt of an order for a later
-     * day is due at 06:00, hours before most kitchens switch their printer on.
+     * Whether nobody needs the receipt yet, so a network printer that is off is no fault. The receipt of an order
+     * for a later day is due at 06:00, hours before most kitchens switch their printer on.
      *
      * | Order                                                   | Can wait                                       |
      * | ------------------------------------------------------- | ---------------------------------------------- |
@@ -66,8 +66,9 @@ final readonly class Order
      * | the same, "Jetzt drucken" pending                       | no, somebody waits for it                      |
      * | for today (neither), or one of the two cannot be read   | no                                             |
      *
-     * 3:45 h: the longest lead time, KITCHEN_MINUTES and RETRY_MINUTES. So the error is in the log 3 hours before
-     * the wished time. With a longer lead time than LEAD_TIME_MINUTES it may come after the kitchen wants the receipt.
+     * 3:45 h: the longest lead time, KITCHEN_MINUTES and RETRY_MINUTES. So the error is normally in the log 3
+     * hours before the wished time; many waiting orders and a gateway that does not answer stretch the retries. With a
+     * longer lead time than LEAD_TIME_MINUTES it may come after the kitchen wants the receipt.
      */
     public function canWaitForPrinter(\DateTimeImmutable $now): bool
     {
