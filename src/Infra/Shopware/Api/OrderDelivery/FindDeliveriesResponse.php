@@ -99,8 +99,9 @@ final readonly class FindDeliveriesResponse implements ResponseInterface
         }
 
         $open = array_values(array_filter($orders, static fn (Order $order) => OrderStateEnum::OPEN === $order->stateMachineState->technicalName));
-        // no print time: due at once
-        usort($open, static fn (Order $a, Order $b) => ($a->printAt?->getTimestamp() ?? 0) <=> ($b->printAt?->getTimestamp() ?? 0));
+        // requested, or without a print time: due at once
+        $dueAt = static fn (Order $order): int => null !== $order->printRequestedAt ? 0 : $order->printAt?->getTimestamp() ?? 0;
+        usort($open, static fn (Order $a, Order $b) => $dueAt($a) <=> $dueAt($b));
 
         return $open[0] ?? $requested ?? $orders[0] ?? null;
     }
