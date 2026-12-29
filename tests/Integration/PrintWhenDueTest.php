@@ -1114,6 +1114,17 @@ final class PrintWhenDueTest extends KernelTestCase
         self::assertSame(['09:00'], $this->printedTimes());
     }
 
+    public function testRequestForTheLaterOfTwoWaitingOrdersPrintsOnlyThatOne(): void
+    {
+        $this->addOrderOfOneNumber('earlier', 'open', '09:00', [self::FIELD => '2027-01-08T17:00:00+01:00']);
+        $this->addOrderOfOneNumber('later', 'open', '10:00', [self::FIELD => '2027-01-09T17:00:00+01:00', self::REQUEST => '2027-01-02T12:00:00.000Z']);
+
+        $this->tick(3);
+
+        self::assertSame(['10:00'], $this->printedTimes());
+        self::assertSame('open', $this->shopware->state('earlier'));
+    }
+
     /** @param array<string, mixed> $otherFields */
     #[DataProvider('otherOrders')]
     public function testRequestPrintsTheOrderItWasMadeFor(string $otherState, array $otherFields, array $receipts): void
