@@ -59,8 +59,9 @@ final readonly class PrintOrderHandler
         }
 
         // The queue hands out the job of a killed worker again after an hour. Until then somebody may have
-        // asked again and got the receipt. Only a print answers a request, not its age: a job that was
-        // retried through a long printer outage still prints.
+        // asked again and got the receipt. Only a print answers a request, not its age: a job that is still in
+        // the queue prints. But a job is retried for about 30 minutes and the poll queues a request for 24
+        // hours only, so after a printer outage of more than about a day the staff must press again.
         if (null !== $command->reprintRequestedAt && null === $order->printRequestedAt) {
             $this->logger->info('The print request of order {orderNumber} is no longer pending, nothing to do.', ['orderNumber' => $command->orderNumber]);
 
@@ -106,7 +107,7 @@ final readonly class PrintOrderHandler
                 // Only the request itself is done. An open order (reopened) or one printed by hand
                 // still has to come out.
                 if ($onlyForRequest) {
-                    $this->logger->info('Reprint of order {orderNumber} already done.', ['orderNumber' => $command->orderNumber]);
+                    $this->logger->info('Reprint of order {orderNumber} already done or being printed.', ['orderNumber' => $command->orderNumber]);
 
                     return;
                 }

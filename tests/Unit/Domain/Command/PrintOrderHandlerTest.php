@@ -68,7 +68,7 @@ final class PrintOrderHandlerTest extends TestCase
         // a new request prints again
         $handler(new PrintOrderCommand('ORDER-123', true, '2026-10-11T12:05:00.000Z'));
 
-        self::assertSame('Reprint of order {orderNumber} already done.', $this->logger->records[1]['message']);
+        self::assertSame('Reprint of order {orderNumber} already done or being printed.', $this->logger->records[1]['message']);
     }
 
     /** The worker was killed, somebody asked again and got the receipt, then the queue hands out the old job. */
@@ -127,7 +127,7 @@ final class PrintOrderHandlerTest extends TestCase
         $handler(...$job);
 
         self::assertTrue($this->logger->records[0]['context']['reprint']);
-        self::assertStringStartsWith('Reprint of order {orderNumber} already done', $this->logger->records[1]['message']);
+        self::assertSame('Reprint of order {orderNumber} already done or being printed.', $this->logger->records[1]['message']);
     }
 
     public function testAFailedReprintMayBeRetried(): void
