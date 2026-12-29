@@ -24,6 +24,9 @@ final class FakeShopware implements ClientInterface
     /** @var (\Closure(RequestInterface): void)|null called before every request, may throw */
     public ?\Closure $before = null;
 
+    /** @var (\Closure(RequestInterface): void)|null called when Shopware has done its part and the answer is on its way, may throw */
+    public ?\Closure $after = null;
+
     /** Leaves autoIncrement out of every answer, which no Shopware version does so far. */
     public bool $withoutAutoIncrement = false;
 
@@ -75,7 +78,16 @@ final class FakeShopware implements ClientInterface
         if (null !== $this->before) {
             ($this->before)($request);
         }
+        $answer = $this->handle($request);
+        if (null !== $this->after) {
+            ($this->after)($request);
+        }
 
+        return $answer;
+    }
+
+    private function handle(RequestInterface $request): ApiResponseInterface
+    {
         $body = $request->getBody() ?? [];
         $uri = $request->getUri();
         if ('/api/search/order' === $uri) {

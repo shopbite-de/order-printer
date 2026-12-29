@@ -11,6 +11,7 @@ use Symfony\Component\Lock\LockFactory;
 use Symfony\Component\Lock\LockInterface;
 use Symfony\Component\Messenger\Attribute\AsMessageHandler;
 use Symfony\Component\Messenger\Exception\UnrecoverableMessageHandlingException;
+use Symfony\Component\Messenger\Stamp\DeduplicateStamp;
 use Veliu\OrderPrinter\Domain\Order\Exception\OrderNotFound;
 use Veliu\OrderPrinter\Domain\Order\OrderRepositoryInterface;
 use Veliu\OrderPrinter\Domain\Service\PrintOrderProcessorInterface;
@@ -42,7 +43,13 @@ final readonly class PrintOrderHandler
     ) {
     }
 
-    public function __invoke(PrintOrderCommand $command): void
+    /**
+     * The deduplication key tells who queued the job: the poll, because the order was open, uses the key
+     * of the order, a request has its own, a print by hand has none. The queue holds serialised PHP
+     * objects, so the mark must be one that every released version writes and reads: a new property of
+     * PrintOrderCommand, or a new stamp, cannot be decoded after a rollback, and the job would fail.
+     */
+    public function __invoke(PrintOrderCommand $command, ?DeduplicateStamp $deduplicateStamp = null): void
     {
         try {
             $order = $this->orderRepository->getByOrderNumber($command->orderNumber);
@@ -60,6 +67,18 @@ final readonly class PrintOrderHandler
             return;
         }
 
+        // The order may have been cancelled or moved on while its job waited for the printer. Then only a
+        // pending request still asks for the receipt; this job may be the last one that can answer it,
+        // because the poll forgets a request after 24 hours.
+        $queuedAsOpen = PrintOpenOrdersHandler::deduplicationKey($command->orderNumber) === (string) $deduplicateStamp?->getKey();
+        $isClosed = $queuedAsOpen && !$order->isNew;
+        if ($isClosed && null === $order->printRequestedAt) {
+            $this->logger->info('Order {orderNumber} is no longer open, nothing to do.', ['orderNumber' => $command->orderNumber]);
+
+            return;
+        }
+        $onlyForRequest = $isClosed || null !== $command->reprintRequestedAt;
+
         // Every print answers a pending request, not only the job the request queued: the first print of
         // an open order takes the lock too. Otherwise the order is no longer open but its request still
         // looks pending until a newer print time is stored, and a poll in that gap would print it again.
@@ -76,8 +95,8 @@ final readonly class PrintOrderHandler
             try {
                 $acquired = $reprintLock->acquire();
             } catch (LockException $e) {
-                // The job of the request is retried. Any other print does not depend on the lock.
-                if (null !== $command->reprintRequestedAt) {
+                // A job that only answers the request is retried. Any other print does not depend on the lock.
+                if ($onlyForRequest) {
                     throw $e;
                 }
                 $this->warnAboutLock($command, 'Order {orderNumber}: locking its print request failed, it may print twice: {error}', $e);
@@ -86,7 +105,7 @@ final readonly class PrintOrderHandler
             if (!$acquired) {
                 // Only the request itself is done. An open order (reopened) or one printed by hand
                 // still has to come out.
-                if (null !== $command->reprintRequestedAt) {
+                if ($onlyForRequest) {
                     $this->logger->info('Reprint of order {orderNumber} already done.', ['orderNumber' => $command->orderNumber]);
 
                     return;
@@ -112,7 +131,7 @@ final readonly class PrintOrderHandler
         // Monitoring counts these lines to notice an evening without a single receipt.
         $this->logger->notice('Order {orderNumber} printed.', [
             'orderNumber' => $command->orderNumber,
-            'reprint' => null !== $command->reprintRequestedAt,
+            'reprint' => $onlyForRequest,
         ]);
     }
 

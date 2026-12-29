@@ -10,9 +10,12 @@ use Symfony\Bundle\FrameworkBundle\Test\KernelTestCase;
 use Symfony\Component\Clock\MockClock;
 use Symfony\Component\EventDispatcher\EventDispatcher;
 use Symfony\Component\Lock\LockFactory;
+use Symfony\Component\Messenger\Envelope;
 use Symfony\Component\Messenger\Event\WorkerRunningEvent;
 use Symfony\Component\Messenger\MessageBusInterface;
+use Symfony\Component\Messenger\Stamp\TransportMessageIdStamp;
 use Symfony\Component\Messenger\Transport\InMemory\InMemoryTransport;
+use Symfony\Component\Messenger\Transport\Serialization\PhpSerializer;
 use Symfony\Component\Messenger\Worker;
 use Veliu\OrderPrinter\Domain\Api\RequestInterface;
 use Veliu\OrderPrinter\Domain\Command\PrintOpenOrdersCommand;
@@ -27,6 +30,20 @@ use Veliu\OrderPrinter\Tests\Support\SpyLogger;
 /**
  * Walks the states and events of an order that is printed later (custom field shopbite_print_at): poll,
  * queue, worker and printer are the real ones, Shopware is FakeShopware, the clock is a mock.
+ *
+ * The second half walks a job that waited while its order moved on. "Closed" is every state but open:
+ *
+ * | Job of          | Order when the job runs            | Receipt                                              |
+ * | --------------- | ---------------------------------- | ---------------------------------------------------- |
+ * | poll            | open, also reopened or not due yet | yes                                                  |
+ * | poll            | closed, no pending request         | no                                                   |
+ * | poll            | closed, pending request            | yes, unless a print of that request ran or runs      |
+ * | request         | any, request pending               | yes, unless a print of that request ran or runs      |
+ * | request         | any, request answered              | no                                                   |
+ * | print by hand   | any                                | yes                                                  |
+ *
+ * Events: printer off and back, process killed before or after the receipt, two jobs of one order in
+ * either order, a poll that overlaps a running job, a failing or lost answer to "in progress".
  */
 final class PrintWhenDueTest extends KernelTestCase
 {
@@ -701,6 +718,345 @@ final class PrintWhenDueTest extends KernelTestCase
         self::assertSame('open', $this->shopware->state('10002'));
     }
 
+    #[DataProvider('closed')]
+    public function testJobOfThePollDoesNotPrintAnOrderThatIsNoLongerOpen(string $state): void
+    {
+        $this->shopware->add('10001');
+        $this->poll();
+        $this->shopware->setState('10001', $state);
+
+        $this->work();
+        $this->tick(2);
+
+        self::assertSame([], $this->printed());
+        self::assertSame($state, $this->shopware->state('10001'));
+        self::assertSame([], $this->queued());
+        self::assertSame(1, $this->skippedJobs());
+        self::assertSame([], $this->logger->recordsOfLevel('warning'));
+
+        // the skipped job gave its lock back: a reopened order prints with the very next poll
+        $this->shopware->setState('10001', 'open');
+        $this->tick(2);
+        self::assertSame(['10001'], $this->printed());
+        self::assertSame('in_progress', $this->shopware->state('10001'));
+    }
+
+    #[DataProvider('closed')]
+    public function testOrderClosedWhileThePrinterIsOffDoesNotPrintWhenItIsBack(string $state): void
+    {
+        $this->shopware->add('10001');
+        $this->switchPrinterOff();
+        $this->tick(3);
+        $this->shopware->setState('10001', $state);
+
+        $this->printer = stream_socket_server($this->printerAddress);
+        $this->clock->sleep(60);
+        $this->tick(3);
+
+        self::assertSame([], $this->printed());
+        self::assertSame($state, $this->shopware->state('10001'));
+        self::assertSame(1, $this->skippedJobs());
+    }
+
+    /** @return iterable<string, array{string}> */
+    public static function closed(): iterable
+    {
+        yield 'in progress' => ['in_progress'];
+        yield 'completed' => ['completed'];
+        yield 'cancelled' => ['cancelled'];
+        yield 'a state of the shop' => ['in_the_oven'];
+    }
+
+    public function testCancelledAndReopenedWhileItsJobWaitsPrintsOnce(): void
+    {
+        $this->shopware->add('10001');
+        $this->switchPrinterOff();
+        $this->tick();
+        $this->shopware->setState('10001', 'cancelled');
+        $this->poll();
+        $this->shopware->setState('10001', 'open');
+
+        $this->printer = stream_socket_server($this->printerAddress);
+        $this->clock->sleep(60);
+        $this->tick(3);
+
+        self::assertSame(['10001'], $this->printed());
+        self::assertSame('in_progress', $this->shopware->state('10001'));
+    }
+
+    public function testPrintTimeMovedBackAfterTheOrderWasQueuedStillPrints(): void
+    {
+        $this->shopware->add('10001');
+        $this->poll();
+        $this->shopware->setField('10001', self::FIELD, '2027-01-09T17:00:00+01:00');
+
+        $this->work();
+
+        self::assertSame(['10001'], $this->printed());
+    }
+
+    #[DataProvider('afterThePrint')]
+    public function testKilledFirstPrintOfAnOrderMovedOnAndRequestedPrintsOnce(string $gap): void
+    {
+        $this->shopware->add('10001');
+        $this->poll();
+        $killed = $this->takeJobs();
+        $this->killWhilePrinting(new PrintOrderCommand('10001', true));
+        $this->shopware->setState('10001', 'in_progress');
+
+        $this->clock->modify('2027-01-02 12:01:00');
+        $this->shopware->setField('10001', self::REQUEST, 'clock behind' === $gap ? '2027-01-02T12:01:30.000Z' : '2027-01-02T12:01:00.000Z');
+        $this->openGap($gap);
+        $this->tick(2);
+        self::assertSame(['10001'], $this->printed());
+
+        $this->clock->modify('2027-01-02 13:00:00');
+        $this->ageLocks(3600);
+        $this->handOutAgain($killed);
+        $this->work();
+        $this->tick(2);
+
+        self::assertSame([], $this->printed());
+    }
+
+    public function testKilledFirstPrintOfAnOrderThatIsStillOpenPrintsWhenItsJobIsHandedOutAgain(): void
+    {
+        $this->shopware->add('10001');
+        $this->poll();
+        $killed = $this->takeJobs();
+        $this->killWhilePrinting(new PrintOrderCommand('10001', true));
+        $this->tick();
+        self::assertSame([], $this->printed());
+
+        $this->ageLocks(3600);
+        $this->handOutAgain($killed);
+        $this->tick(2);
+
+        self::assertSame(['10001'], $this->printed());
+    }
+
+    /** The receipt is out and the order in progress, but the queue never heard that the job is done. */
+    public function testJobKilledAfterItsReceiptPrintsNoSecondOne(): void
+    {
+        $this->shopware->add('10001');
+        $this->poll();
+        $job = $this->takeJobs();
+        $this->handOutAgain($job);
+        $this->work();
+        self::assertSame(['10001'], $this->printed());
+
+        $this->handOutAgain($job);
+        $this->work();
+
+        self::assertSame([], $this->printed());
+    }
+
+    /** The poll has read the order as open, then its running job finishes, then the poll queues it again. */
+    public function testPollThatOverlapsTheRunningJobPrintsOnce(): void
+    {
+        $this->shopware->add('10001');
+        $this->poll();
+        $this->shopware->after = function (RequestInterface $request): void {
+            if ('/api/search/order' === $request->getUri()) {
+                $this->shopware->after = null;
+                $this->work();
+            }
+        };
+        $this->poll();
+        self::assertSame(['10001'], $this->queued(), 'queued a second time');
+
+        $this->work();
+        $this->tick(2);
+
+        self::assertSame(['10001'], $this->printed());
+        self::assertSame(1, $this->skippedJobs());
+    }
+
+    /** "Jetzt drucken" was pressed, then the order left the state open: the receipt is still wanted, once. */
+    #[DataProvider('twoJobs')]
+    public function testPendingRequestOfAnOrderThatWasClosedPrintsOnce(bool $jobOfThePollFirst, string $gap): void
+    {
+        $this->shopware->add('10001');
+        $this->poll();
+        $jobs = $this->takeJobs();
+        $this->shopware->setState('10001', 'cancelled');
+        $this->shopware->setField('10001', self::REQUEST, 'clock behind' === $gap ? '2027-01-02T12:00:30.000Z' : '2027-01-02T12:00:00.000Z');
+        $this->poll();
+        $jobs = [...$jobs, ...$this->takeJobs()];
+        self::assertCount(2, $jobs);
+        $this->openGap($gap);
+
+        $this->handOutAgain($jobOfThePollFirst ? $jobs : array_reverse($jobs));
+        $this->work();
+        $this->tick(2);
+
+        self::assertSame(['10001'], $this->printed());
+    }
+
+    /** @return iterable<string, array{bool, string}> */
+    public static function twoJobs(): iterable
+    {
+        foreach (self::afterThePrint() as $name => [$gap]) {
+            yield 'job of the poll first, '.$name => [true, $gap];
+            yield 'job of the request first, '.$name => [false, $gap];
+        }
+    }
+
+    /** No poll finds a request after 24 hours, so the waiting job is the only one left to answer it. */
+    public function testJobOfThePollAnswersARequestThePollHasForgotten(): void
+    {
+        $this->shopware->add('10001', [self::REQUEST => '2027-01-02T12:00:00.000Z']);
+        $this->poll();
+        $this->shopware->setState('10001', 'in_progress');
+
+        $this->clock->modify('2027-01-03 13:00:00');
+        $this->tick(2);
+
+        self::assertSame(['10001'], $this->printed());
+    }
+
+    /** The request is locked by a print that was killed: its own job brings the receipt once the lock is over. */
+    public function testJobOfThePollLeavesARequestThatIsBeingPrintedAlone(): void
+    {
+        $this->shopware->add('10001', [self::REQUEST => '2027-01-02T12:00:00.000Z']);
+        $this->poll();
+        $this->shopware->setState('10001', 'in_progress');
+        $this->killWhilePrinting(new PrintOrderCommand('10001', true, '2027-01-02T12:00:00.000Z'));
+
+        $this->tick();
+        self::assertSame([], $this->printed());
+
+        $this->ageLocks(601);
+        $this->tick(2);
+        self::assertSame(['10001'], $this->printed());
+    }
+
+    #[DataProvider('closed')]
+    public function testPrintingByHandPrintsInEveryState(string $state): void
+    {
+        $this->shopware->add('10001');
+        $this->shopware->setState('10001', $state);
+        $this->switchPrinterOff();
+        static::getContainer()->get(MessageBusInterface::class)->dispatch(new PrintOrderCommand('10001', true));
+        $this->tick(2);
+
+        $this->printer = stream_socket_server($this->printerAddress);
+        $this->clock->sleep(60);
+        $this->tick(2);
+
+        self::assertSame(['10001'], $this->printed());
+        self::assertSame($state, $this->shopware->state('10001'));
+    }
+
+    #[DataProvider('closed')]
+    public function testRequestPrintsInEveryState(string $state): void
+    {
+        $this->shopware->add('10001', [self::REQUEST => '2027-01-02T12:00:00.000Z']);
+        $this->shopware->setState('10001', $state);
+
+        $this->tick(3);
+
+        self::assertSame(['10001'], $this->printed());
+        self::assertSame($state, $this->shopware->state('10001'));
+    }
+
+    public function testPrintedByHandWhileTheJobOfThePollWaitsPrintsOnce(): void
+    {
+        $this->shopware->add('10001');
+        $this->poll();
+        $waiting = $this->takeJobs();
+        static::getContainer()->get(MessageBusInterface::class)->dispatch(new PrintOrderCommand('10001', true));
+        $this->work();
+        $this->handOutAgain($waiting);
+        $this->tick(2);
+
+        self::assertSame(['10001'], $this->printed());
+    }
+
+    /** The receipt is out when the order is set to "in progress"; the job is retried when that fails. */
+    #[DataProvider('failingInProgress')]
+    public function testReceiptsWhenSettingTheOrderInProgressFails(string $hook, ?string $state, int $receipts): void
+    {
+        $this->shopware->add('10001');
+        $this->shopware->{$hook} = function (RequestInterface $request) use ($hook, $state): void {
+            if (str_ends_with($request->getUri(), '/state/process')) {
+                $this->shopware->{$hook} = null;
+                null === $state || $this->shopware->setState('10001', $state);
+                throw new \RuntimeException('Shopware down');
+            }
+        };
+
+        $this->tick(5);
+
+        self::assertCount($receipts, $this->printed());
+    }
+
+    /** @return iterable<string, array{string, string|null, int}> */
+    public static function failingInProgress(): iterable
+    {
+        yield 'the order stays open: printed again (known limit)' => ['before', null, 2];
+        yield 'Shopware did it, only the answer was lost' => ['after', null, 1];
+        yield 'cancelled during the print, so Shopware refuses' => ['before', 'cancelled', 1];
+    }
+
+    /** The queue survives an update, so it may hold jobs the released version wrote. */
+    #[DataProvider('jobsOfTheReleasedVersion')]
+    public function testJobQueuedByTheReleasedVersion(string $job, string $number, string $state, array $receipts): void
+    {
+        $this->shopware->add($number, 'request' === $job ? [self::REQUEST => '2026-12-29T07:46:17.000Z'] : []);
+        $this->shopware->setState($number, $state);
+
+        $this->queue->send(new PhpSerializer()->decode(['body' => self::jobOfTheReleasedVersion($job)]));
+        $this->work();
+
+        self::assertSame($receipts, $this->printed());
+        self::assertSame([], $this->queued());
+    }
+
+    /** @return iterable<string, array{string, string, string, list<string>}> */
+    public static function jobsOfTheReleasedVersion(): iterable
+    {
+        yield 'poll, still open' => ['poll', '10001', 'open', ['10001']];
+        yield 'poll, cancelled' => ['poll', '10001', 'cancelled', []];
+        yield 'request' => ['request', '10002', 'in_progress', ['10002']];
+        yield 'by hand' => ['hand', '10003', 'completed', ['10003']];
+    }
+
+    /**
+     * After a rollback the released version reads the jobs of this one, and it fails on a class or a
+     * property it does not know: what is written must not differ but in the values.
+     */
+    #[DataProvider('jobsForTheReleasedVersion')]
+    public function testJobsAreWrittenAsTheReleasedVersionWritesThem(string $job, string $number): void
+    {
+        $this->shopware->add($number, 'request' === $job ? [self::REQUEST => '2026-12-29T07:46:17.000Z'] : []);
+        $this->clock->modify('2026-12-29 07:46:20');
+        'poll' === $job || $this->shopware->setState($number, 'in_progress');
+        'hand' === $job ? static::getContainer()->get(MessageBusInterface::class)->dispatch(new PrintOrderCommand($number, true)) : $this->poll();
+        $jobs = $this->takeJobs();
+        self::assertCount(1, $jobs);
+
+        $written = new PhpSerializer()->encode($jobs[0]->withoutAll(TransportMessageIdStamp::class))['body'];
+
+        // the end of the lock and its token
+        $values = ['/d:\d+\.?\d*;/', '#[\w+/]{43}=#'];
+        self::assertSame(preg_replace($values, '', self::jobOfTheReleasedVersion($job)), preg_replace($values, '', $written));
+    }
+
+    /** @return iterable<string, array{string, string}> */
+    public static function jobsForTheReleasedVersion(): iterable
+    {
+        yield 'poll' => ['poll', '10001'];
+        yield 'request' => ['request', '10002'];
+        yield 'by hand' => ['hand', '10003'];
+    }
+
+    /** Taken from the queue of v1.3.0, column messenger_messages.body. */
+    private static function jobOfTheReleasedVersion(string $job): string
+    {
+        return rtrim((string) file_get_contents(__DIR__.'/../Fixtures/queue-v1.3.0/'.$job.'.txt'));
+    }
+
     /** Why shopbite_printed_at is not, or not yet, newer than the request after a print. */
     private function openGap(string $gap): void
     {
@@ -738,6 +1094,36 @@ final class PrintWhenDueTest extends KernelTestCase
 
         $process = new \Fiber(static fn () => $handler($job));
         self::assertSame('printing', $process->start());
+    }
+
+    /** @return list<Envelope> the waiting jobs, now in the hands of a worker the queue does not hear of again */
+    private function takeJobs(): array
+    {
+        $jobs = array_values([...$this->queue->get(10_000)]);
+        array_walk($jobs, $this->queue->ack(...));
+
+        return $jobs;
+    }
+
+    /**
+     * What the queue does with the job of a dead worker after an hour.
+     *
+     * @param list<Envelope> $jobs
+     */
+    private function handOutAgain(array $jobs): void
+    {
+        foreach ($jobs as $job) {
+            $this->queue->send($job->withoutAll(TransportMessageIdStamp::class));
+        }
+    }
+
+    /** How many jobs ended because their order is no longer open. */
+    private function skippedJobs(): int
+    {
+        return \count(array_filter(
+            $this->logger->recordsOfLevel('info'),
+            static fn (array $record) => str_contains($record['message'], 'no longer open') && '10001' === $record['context']['orderNumber'],
+        ));
     }
 
     /** The locks run on the real clock of the database, so time passes by moving their end. */

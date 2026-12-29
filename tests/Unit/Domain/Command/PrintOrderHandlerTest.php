@@ -5,12 +5,14 @@ declare(strict_types=1);
 namespace Veliu\OrderPrinter\Tests\Domain\Command;
 
 use PHPUnit\Framework\Attributes\CoversClass;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\MockObject\MockObject;
 use PHPUnit\Framework\TestCase;
 use Symfony\Component\Lock\Exception\LockAcquiringException;
 use Symfony\Component\Lock\LockFactory;
 use Symfony\Component\Lock\Store\InMemoryStore;
 use Symfony\Component\Messenger\Exception\UnrecoverableMessageHandlingException;
+use Symfony\Component\Messenger\Stamp\DeduplicateStamp;
 use Veliu\OrderPrinter\Domain\Address\Address;
 use Veliu\OrderPrinter\Domain\Command\PrintOrderCommand;
 use Veliu\OrderPrinter\Domain\Command\PrintOrderHandler;
@@ -78,6 +80,54 @@ final class PrintOrderHandlerTest extends TestCase
         ($this->handler)(new PrintOrderCommand('ORDER-123', true, '2026-10-11T12:00:00.000Z'));
 
         self::assertSame([['level' => 'info', 'message' => 'The print request of order {orderNumber} is no longer pending, nothing to do.', 'context' => ['orderNumber' => 'ORDER-123']]], $this->logger->records);
+    }
+
+    /** The deduplication key tells a job of the poll from a print by hand and from a request. */
+    #[DataProvider('jobsOfAClosedOrder')]
+    public function testAClosedOrderPrintsUnlessThePollQueuedItWhileItWasOpen(?DeduplicateStamp $stamp, bool $prints): void
+    {
+        $this->orderRepository->method('getByOrderNumber')->willReturn($this->createOrder('ORDER-123', isNew: false));
+        $this->printOrderProcessor->expects($this->exactly($prints ? 1 : 0))->method('__invoke')->willReturn(true);
+
+        ($this->handler)(new PrintOrderCommand('ORDER-123', true), $stamp);
+
+        self::assertSame([$prints
+            ? ['level' => 'notice', 'message' => 'Order {orderNumber} printed.', 'context' => ['orderNumber' => 'ORDER-123', 'reprint' => false]]
+            : ['level' => 'info', 'message' => 'Order {orderNumber} is no longer open, nothing to do.', 'context' => ['orderNumber' => 'ORDER-123']],
+        ], $this->logger->records);
+    }
+
+    /** @return iterable<string, array{DeduplicateStamp|null, bool}> */
+    public static function jobsOfAClosedOrder(): iterable
+    {
+        yield 'poll' => [new DeduplicateStamp('print-order-ORDER-123'), false];
+        yield 'by hand' => [null, true];
+        // nobody writes these, so nobody can say what they stand for: better a receipt too many
+        yield 'key of another order' => [new DeduplicateStamp('print-order-ORDER-1234'), true];
+        yield 'unknown key' => [new DeduplicateStamp('something-else'), true];
+    }
+
+    /** A job of the poll that answers the request of a closed order follows the rules of a request. */
+    public function testThePollsJobOfAClosedOrderAnswersItsRequestOnce(): void
+    {
+        $store = new FailingLockStore();
+        $handler = new PrintOrderHandler($this->orderRepository, $this->printOrderProcessor, $this->logger, new LockFactory($store));
+        $this->orderRepository->method('getByOrderNumber')->willReturn($this->createOrder('ORDER-123', '2026-10-11T12:00:00.000Z', isNew: false));
+        $this->printOrderProcessor->expects($this->once())->method('__invoke')->willReturn(true);
+        $job = [new PrintOrderCommand('ORDER-123', true), new DeduplicateStamp('print-order-ORDER-123')];
+
+        $store->broken = true;
+        try {
+            $handler(...$job);
+            self::fail('expected the failure of the lock store');
+        } catch (LockAcquiringException) {
+        }
+        $store->broken = false;
+        $handler(...$job);
+        $handler(...$job);
+
+        self::assertTrue($this->logger->records[0]['context']['reprint']);
+        self::assertStringStartsWith('Reprint of order {orderNumber} already done', $this->logger->records[1]['message']);
     }
 
     public function testAFailedReprintMayBeRetried(): void
@@ -222,7 +272,7 @@ final class PrintOrderHandlerTest extends TestCase
         ($this->handler)(new PrintOrderCommand('MISSING', true));
     }
 
-    private function createOrder(string $number, ?string $printRequestedAt = null): Order
+    private function createOrder(string $number, ?string $printRequestedAt = null, bool $isNew = true): Order
     {
         return new Order(
             'some-identifier',
@@ -232,7 +282,7 @@ final class PrintOrderHandlerTest extends TestCase
             '0.00',
             new Address('Dwight Schrute', 'Schrute Farm', 'Scranton', '123455656', null),
             [],
-            true,
+            $isNew,
             'Lieferung',
             new \DateTimeImmutable('2025-07-31'),
             false,
